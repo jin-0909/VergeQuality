@@ -1,0 +1,300 @@
+using Microsoft.Win32;
+namespace VergeQuality4;
+internal sealed class Options
+{
+    public string Config{get;set;}="";
+    public string Install{get;set;}="";
+    public bool Private{get;set;}
+    public bool Paused{get;set;}
+    public bool Disabled{get;set;}
+    public void Store()=>Save("options.json",this);
+    const string Run=@"Software\Microsoft\Windows\CurrentVersion\Run";
+    public static int Startup()
+    {
+        using var k=Registry.CurrentUser.OpenSubKey(Run);
+        return k?.GetValue("VergeQuality4") is string cmd?(cmd.EndsWith("--follow")?2:1):0;
+    }
+    public static void Startup(int mode)
+    {
+        using var k=Registry.CurrentUser.CreateSubKey(Run);
+        if(mode==0)k.DeleteValue("VergeQuality4",false);
+        else k.SetValue("VergeQuality4","\""+Environment.ProcessPath+"\" "+(mode==2?"--follow":"--login"));
+    }
+}
+internal sealed record Manifest(string Root,string OriginalHash,string LastHash,string Previous,string Core,string Pending="");
+internal sealed class View
+{
+    public string Status="等待 Clash Verge 启动",Region="",Node="",Mode="",Main="",Core="",Root="",Install="",Version="",Approval="";
+    public int Used,Live,Total;
+    public bool Ready,Installed,Managed,Tun,Proxy,Old,Custom,Online;
+    public JsonObject? Info;
+    public Plan? Plan;
+    public Dictionary<string,Score> Health=new();
+    public List<Score> Scores=new();
+    public DateTime Updated=DateTime.Now;
+}
+internal sealed class Engine
+{
+    public Options Settings=Load<Options>("options.json");
+    public History History=Load<History>("scores.json");
+    public volatile Api? Pipe;
+    public readonly Gateways Switches=new();
+    public readonly ExitLookup Lookup=new();
+    public static bool TestMode=false;
+    internal static string TestCore="";
+    public readonly SemaphoreSlim Lock=new(1,1);
+    public CancellationTokenSource Lifetime=new();
+    public static bool ClashUp()=>TestMode||Process.GetProcessesByName("clash-verge").Length!=0;
+    public static bool OldUp()=>!TestMode&&Process.GetProcessesByName("VergeQuality").Length>0;
+    public static Manifest? Record()=>File.Exists(FileAt("managed.json"))?JsonSerializer.Deserialize<Manifest>(File.ReadAllBytes(FileAt("managed.json"))):null;
+    static void Record(Manifest record)=>Save("managed.json",record);
+    public static string Script(string root)=>Path.Combine(root,"profiles","Script.js");
+    static string Config(string root)=>Path.Combine(root,"clash-verge.yaml");
+    public static string Message(Exception e)=>e switch{
+        Notice n=>n.Message, OperationCanceledException=>"操作已取消或内核响应超时。",FileNotFoundException=>"配置或内核文件缺失，请重新检查目录。",
+        UnauthorizedAccessException=>"没有目录读写权限，请检查 Clash 安装设置。",HttpRequestException=>"Clash 本地控制接口未连通，请确认内核正在运行。",
+        _=>"本轮同步未完成（"+e.GetType().Name+"），稍后自动重试。"};
+    public static bool Blank(string js)=>Regex.IsMatch(Regex.Replace(js,@"(?m)^\s*//[^\n]*","").Trim(),
+        @"^(?:function\s+main\s*\(\s*config\s*(?:,\s*profileName\s*)?\)\s*\{\s*return\s+config\s*;?\s*\}\s*;?)?$");
+    static string Decode(byte[] b)=>Encoding.UTF8.GetString(b).TrimStart('\ufeff').Replace("\r\n","\n");
+    static string LegacyDigest(string s)=>Hash(JsonSerializer.Serialize(s,new JsonSerializerOptions{Encoder=System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping}))[..16];
+    public static byte[] LegacyOriginal(string root,byte[] js)
+    {
+        var dir=Path.Combine(Local,"VergeQualityDesktop",LegacyDigest(Path.GetFullPath(root).ToLowerInvariant()));
+        var record=Path.Combine(dir,"install.json");
+        Ensure(File.Exists(record),"无法确认 3.0 备份，请先在 3.0 恢复安装前脚本。");
+        var old=JsonNode.Parse(File.ReadAllBytes(record))!;
+        var name=old.Text("backup");Ensure(Path.GetFileName(name)==name&&name.EndsWith(".js"),"3.0 备份无效。");
+        var bytes=File.ReadAllBytes(Path.Combine(dir,name));
+        // Python's JSON string digest preserves supplementary characters literally.
+        string normalized=Decode(js);
+        string quoted="\""+normalized.Replace("\\","\\\\").Replace("\"","\\\"").Replace("\n","\\n").Replace("\r","\\r").Replace("\t","\\t")+"\"";
+        Ensure(Hash(quoted)[..16]==old.Text("digest")&&LegacyDigest(Convert.ToHexStringLower(bytes))==old.Text("backup_hash")
+            &&!Decode(bytes).StartsWith("// VergeQuality"),"3.0 原始脚本校验失败，请先在旧版进行还原。");
+        return bytes;
+    }
+    void Discover(View v,Manifest? record)
+    {
+        string? running=null;
+        foreach(var p in Process.GetProcessesByName("clash-verge"))
+            try{using(p){running=Path.GetDirectoryName(p.MainModule?.FileName);if(running!=null)break;}}catch{}
+        var folders=new List<string?>{Settings.Install,running,Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Clash Verge"),
+            Path.Combine(Local,"Programs","Clash Verge"),Path.Combine(Local,"Clash Verge"),Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),"scoop","apps","clash-verge-rev","current")};
+        foreach(var h in new[]{Registry.CurrentUser,Registry.LocalMachine})
+        foreach(var title in new[]{"Clash Verge","Clash Verge Rev"}){
+            using var k=h.OpenSubKey(@"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\"+title);
+            if(k?.GetValue("InstallLocation") is string dir)folders.Add(dir.Trim('"'));
+        }
+        v.Install=folders.FirstOrDefault(f=>!string.IsNullOrEmpty(f)&&File.Exists(Path.Combine(f,"clash-verge.exe")))??"";
+        var roots=new[]{Settings.Config,DefaultRoot,Path.Combine(v.Install,"data"),Path.Combine(v.Install,"resources","data"),Path.Combine(v.Install,".config")};
+        v.Root=record?.Root??roots.FirstOrDefault(x=>Path.IsPathFullyQualified(x)&&File.Exists(Path.Combine(x,"profiles.yaml")))??"";
+        Ensure(v.Install!=""||TestMode,"未识别到 Clash Verge，请在设置中指定安装目录。");
+        Ensure(v.Root!=""&&File.Exists(Config(v.Root)),"未找到配置，请先启动 Clash Verge 并导入远程订阅。");
+        string pref=Path.Combine(v.Root,"verge.yaml");
+        var alpha=File.Exists(pref)&&Yaml(pref).Text("clash_core")=="verge-mihomo-alpha";
+        v.Core=TestMode?TestCore:Path.Combine(v.Install,alpha?"verge-mihomo-alpha.exe":"verge-mihomo.exe");
+        Ensure(File.Exists(v.Core),"未找到配套 Mihomo 内核。");
+    }
+    public async Task<View> Refresh(string action="",string value="")
+    {
+        await Lock.WaitAsync();
+        var v=new View();
+        try{await Sync(v,action,value);return v;}
+        catch(Exception ex){v.Status=Message(ex);v.Ready=false;return v;}
+        finally{v.Updated=DateTime.Now;Lock.Release();}
+    }
+    async Task Sync(View v,string action,string value)
+    {
+        var ct=Lifetime.Token;ct.ThrowIfCancellationRequested();
+        var record=Record();v.Installed=record!=null;
+        Discover(v,record);
+        if(!ClashUp()){Pipe=null;return;}
+        var cfg=Yaml(Config(v.Root));var api=new Api(cfg);
+        if(Pipe?.Name==api.Name){api.Dispose();api=Pipe;}else Pipe=api;
+        var rt=await api.Call("/configs");var version=await api.Call("/version");
+        Ensure(version.Flag("meta")&&rt["mode"]!=null,"不兼容的 Mihomo 内核。");
+        v.Mode=rt.Text("mode");v.Tun=rt["tun"].Flag("enable");v.Proxy=Gateways.ProxyOn();v.Online=true;
+        v.Version=version.Text("version");var groups=await api.Groups();var providers=await api.Providers();
+        var plan=v.Plan=new Plan(v.Root);var main=v.Main=Plan.Selector(cfg);
+        Ensure(groups[main].Text("type")=="Selector","主策略组尚未就绪，请稍后重试。");
+        var path=Script(v.Root);
+        Ensure(File.Exists(path)&&new FileInfo(path).LinkTarget==null&&new DirectoryInfo(Path.GetDirectoryName(path)!).LinkTarget==null,"全局脚本缺失或为链接，已停止自动写入。");
+        var before=File.ReadAllBytes(path);var digest=Hash(before);var old=Decode(before);
+        var legacy=old.StartsWith("// VergeQuality 2 |");
+        v.Old=OldUp();
+        bool conflict=record!=null&&record.LastHash!=digest&&record.Pending!=digest;
+        v.Custom=record==null&&!Blank(old);v.Approval=digest;
+        string? tip=null;
+        if(v.Old)tip="3.0 正在运行，当前只读。请从旧版托盘退出后再接管。";
+        else if(conflict)tip="全局脚本已由其他程序修改，已停止管理。可在设置中解除关联。";
+        else if(Settings.Disabled&&action!="install")tip="自动部署已停用，可在设置中重新启用。";
+        else if(Settings.Paused)tip="已暂停综合优选，内核独立运行。";
+        else if(v.Custom&&!(action=="install"&&value==digest))tip=legacy?"发现 3.0 脚本，请到设置确认接管。":"发现自定义脚本，请到设置确认是否备份替换。";
+        else if(!plan.Valid)tip="请选择含 proxies 节点列表的远程订阅。";
+        if(!v.Old&&record!=null&&!conflict&&!Settings.Disabled&&!Settings.Paused&&plan.Nodes.Count==0&&plan.Skipped.Count==0&&
+           !Yaml(Path.Combine(v.Root,"profiles.yaml")).List("items").Any(x=>x.Text("type")=="remote")){
+            var empty=Encoding.UTF8.GetBytes(plan.Script);
+            if(groups[Menu]!=null){
+                var clean=plan.Merge(cfg,rt);await Speed.Verify(v.Core,v.Root,clean);
+                await Release();await api.Apply(clean);groups=await api.Groups();providers=await api.Providers();
+            }
+            if(digest!=Hash(empty)){
+                Ensure(File.ReadAllBytes(path).SequenceEqual(before),"脚本已变化，停止同步。");
+                Record(record with{Pending=Hash(empty)});Write(path,empty);
+                Record(record with{LastHash=Hash(empty),Pending=""});
+            }
+            History.Clean(plan);History.Store();
+        }
+        if(tip!=null)
+        {
+            v.Status=tip;Describe(v,groups,providers);v.Info=await Lookup.Get(api,rt,action=="refresh");return;
+        }
+        if(record==null)
+        {
+            Ensure(!old.StartsWith(Sign),"缺少 4.0 安装记录，请先检查全局脚本备份。");
+            Ensure(legacy||(!groups.ContainsKey(Menu)&&!providers.Any(p=>Plan.ManagedKey(p.Key))&&!cfg.List("proxy-groups").Any(g=>g.Text("name")==Menu)),"发现冲突的策略组，请先在 Clash 重新应用订阅。");
+            if(legacy&&!TestMode){
+                using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
+                Ensure(key?.GetValue("VergeQualityDesktop")==null,"请先把 3.0 的启动方式改为手动并退出。");
+            }
+        }
+        bool needed=!plan.Matches(groups,providers)||!groups[main].Strings("all").Contains(Menu);
+        var desired=Encoding.UTF8.GetBytes(plan.Script);
+        if(needed||digest!=Hash(desired)||record==null)
+        {
+            var merged=plan.Merge(cfg,rt);
+            await Speed.Verify(v.Core,v.Root,merged);await Speed.Verify(v.Core,v.Root,plan.Merge(cfg,rt,true));
+            ct.ThrowIfCancellationRequested();
+            Ensure(File.ReadAllBytes(path).SequenceEqual(before)&&Yaml(Path.Combine(v.Root,"profiles.yaml")).Text("current")==plan.Active,"订阅正在变化，等待下次同步。");
+            if(record==null)
+            {
+                var backup=legacy?LegacyOriginal(v.Root,before):before;
+                Write(FileAt("original.js"),backup);
+                record=new(v.Root,Hash(backup),digest,groups[main].Text("now"),v.Core);
+                if(legacy)ImportBudget(v.Root,groups);
+            }
+            Record(record with{Pending=Hash(desired)});
+            try{
+                if(digest!=Hash(desired))Write(path,desired);
+                if(needed)
+                {
+                    var prev=groups[main].Text("now");var region=groups[Menu].Text("now");if(region=="")region=History.Region;
+                    await api.Apply(merged);var fresh=await api.Groups();providers=await api.Providers();
+                    Ensure(plan.Matches(fresh,providers),"分组与订阅不一致，已撤回本轮修改。");
+                    if(plan.Members.ContainsKey(region)&&fresh[Menu].Text("now")!=region)await api.Choose(Menu,region);
+                    foreach(var m in plan.Members){
+                        var pin=groups[m.Key].Text("fixed");
+                        if(pin!=""&&m.Value.Contains(pin)&&fresh[m.Key].Text("fixed")!=pin)await api.Choose(m.Key,pin);
+                    }
+                    if(History.UsingMenu&&History.Active!=plan.Active)prev=Menu;
+                    if(fresh[main].Strings("all").Contains(prev)&&fresh[main].Text("now")!=prev)await api.Choose(main,prev);
+                    groups=await api.Groups();
+                }
+                Record(record with{LastHash=Hash(desired),Pending="",Core=v.Core});
+            }catch{
+                if(Hash(File.ReadAllBytes(path))==Hash(desired))Write(path,before);
+                if(needed)try{await api.Apply(cfg);}catch{}
+                throw;
+            }
+        }
+        if(record!.Pending!="")Record(record with{LastHash=Hash(desired),Pending=""});
+        if(Settings.Disabled){Settings.Disabled=false;Settings.Store();}
+        v.Installed=true;v.Custom=false;v.Ready=true;
+        if(action=="region"){
+            Ensure(v.Mode=="rule"&&plan.Members.ContainsKey(value)&&groups[Menu].Strings("all").Contains(value),"请在规则模式选择有效地区。");
+            await api.Choose(Menu,value);await api.Choose(main,Menu);groups=await api.Groups();
+        }
+        if(History.Active!=plan.Active&&History.UsingMenu&&groups[main].Text("now")!=Menu){
+            if(plan.Members.ContainsKey(History.Region))await api.Choose(Menu,History.Region);
+            await api.Choose(main,Menu);groups=await api.Groups();
+        }
+        History.Clean(plan);History.Active=plan.Active;History.UsingMenu=groups[main].Text("now")==Menu;
+        History.Region=groups[Menu].Text("now");History.Store();
+        Describe(v,groups,providers);
+        if(v.Mode!="rule"||!History.UsingMenu)v.Status="当前为其他策略，综合优选待机。";
+        else if(v.Region!=""&&plan.Members.TryGetValue(v.Region,out var names)){
+            string pin=groups[v.Region].Text("fixed");
+            if(pin!=""&&pin!=History.Owned.GetValueOrDefault(v.Region))v.Status="节点已手动固定，尊重当前选择。";
+            else if(v.Live==0)v.Status="等待内核健康检查";
+            else{
+                var live=names.Where(v.Health.ContainsKey).Select(n=>v.Health[n]).ToList();
+                await History.Probe(plan,v.Region,v.Node,live,v.Core,cfg,ct);
+                v.Scores=History.Rank(live);v.Used=History.Used;
+                var best=History.Winner(v.Scores,v.Node);var fresh=await api.Groups();ct.ThrowIfCancellationRequested();
+                Ensure(fresh[main].Text("now")==Menu&&fresh[Menu].Text("now")==v.Region&&fresh[v.Region].Text("fixed")==pin&&
+                    fresh[v.Region].Strings("all").SequenceEqual(groups[v.Region].Strings("all"))&&(await api.Call("/configs")).Text("mode")=="rule","检测时线路发生变化，稍后重试。");
+                if(best!=null&&best!=pin){await api.Choose(v.Region,best);History.Owned[v.Region]=best;}
+                else if(best==null&&pin!=""){await api.Choose(v.Region,null);History.Owned.Remove(v.Region);}
+                History.Store();v.Node=(await api.Groups())[v.Region].Text("now");
+                v.Managed=best!=null;v.Status=best!=null?"运行正常":"内核延迟优选中";
+            }
+        }
+        v.Info=await Lookup.Get(api,rt,action is "refresh" or "region");
+    }
+    void ImportBudget(string root,JsonObject groups)
+    {
+        var path=Path.Combine(Local,"VergeQualityDesktop",LegacyDigest(root.ToLowerInvariant()),"state.json");
+        if(!File.Exists(path))return;
+        var s=JsonNode.Parse(File.ReadAllBytes(path));History.Day=s.Text("day");History.Used=s.Num("used");
+        if(s?["owned"] is JsonObject owned)foreach(var (r,n) in owned)
+            if(n!=null&&groups[r].Text("fixed")==n.ToString())History.Owned[r]=n.ToString();
+        History.Store();
+    }
+    void Describe(View v,JsonObject groups,JsonObject providers)
+    {
+        var active=v.Mode=="global"?groups["GLOBAL"].Text("now"):v.Mode=="direct"?"DIRECT":groups[v.Main].Text("now");
+        v.Region=active==Menu?groups[Menu].Text("now"):"";
+        v.Node=v.Region==""?active:groups[v.Region].Text("now");v.Used=History.Used;
+        v.Health=History.Health(providers,groups);
+        if(v.Plan!.Members.TryGetValue(v.Region,out var members)){
+            var live=members.Where(v.Health.ContainsKey).Select(n=>v.Health[n]).ToList();
+            v.Total=members.Length;v.Live=live.Count;v.Scores=History.Rank(live);
+        }
+    }
+    public async Task Release()
+    {
+        if(History.Owned.Count==0||Record() is not Manifest record||!ClashUp())return;
+        using var api=new Api(Yaml(Config(record.Root)));
+        var groups=await api.Groups();
+        foreach(var (r,n) in History.Owned.ToArray()){
+            if(groups[r].Text("fixed")==n&&groups[r].Text("type")=="URLTest")await api.Choose(r,null);
+            History.Owned.Remove(r);
+        }
+        History.Store();
+    }
+    public async Task Restore(bool uninstall)
+    {
+        var record=Record();
+        if(record!=null){
+            var path=Script(record.Root);var hash=File.Exists(path)?Hash(File.ReadAllBytes(path)):"";
+            bool ours=hash!=""&&(hash==record.LastHash||hash==record.Pending);
+            if(!ours&&hash!=""&&Decode(File.ReadAllBytes(path)).Contains("VQ4-"))
+                throw new Notice("脚本被手动编辑，请先在 Clash 中移除优选代码，备份将保留。");
+            if(!ours&&hash!=""&&hash!=record.OriginalHash&&File.Exists(FileAt("original.js"))&&!Blank(Decode(File.ReadAllBytes(FileAt("original.js")))))
+                throw new Notice("Clash 和备份中均有自定义脚本。请在数据目录检查 original.js，手动合并并移出该备份后再卸载。");
+            if(ours){
+                var backup=File.ReadAllBytes(FileAt("original.js"));Ensure(Hash(backup)==record.OriginalHash,"原始脚本备份校验失败。");
+                if(ClashUp()&&File.Exists(Config(record.Root))){
+                    var cfg=Yaml(Config(record.Root));using var api=new Api(cfg);var groups=await api.Groups();
+                    if(groups.ContainsKey(Menu)){
+                        var clean=new Plan().Merge(cfg,await api.Call("/configs"));var main=Plan.Selector(clean);
+                        await Speed.Verify(record.Core,record.Root,clean);
+                        await Release();
+                        var candidates=groups[main].Strings("all").Where(x=>x!=Menu).ToArray();
+                        if(groups[main].Text("now")==Menu&&candidates.Length>0)
+                            await api.Choose(main,candidates.Contains(record.Previous)?record.Previous:candidates[0]);
+                        await api.Apply(clean);
+                        Ensure(!(await api.Groups()).ContainsKey(Menu),"内核还未完成还原，请重试。");
+                    }
+                }
+                Ensure(Hash(File.ReadAllBytes(path))==hash,"还原期间脚本发生变化，已停止。");Write(path,backup);
+            }
+            File.Delete(FileAt("managed.json"));File.Delete(FileAt("original.js"));
+        }
+        Settings.Disabled=true;Settings.Store();
+        if(uninstall){
+            if(!TestMode)Options.Startup(0);
+            if(Directory.Exists(Home))Directory.Delete(Home,true);
+        }
+    }
+}

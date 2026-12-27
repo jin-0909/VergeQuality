@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
+    <Nullable>enable</Nullable><ImplicitUsings>enable</ImplicitUsings>
+    <DefineConstants>CHECK</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../v4/Data.cs;../v4/Engine.cs;../v4/Score.cs;../v4/Network.cs;../v4/VergeTray.cs"/>
+    <Content Include="../v4/regions.json" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="YamlDotNet" Version="18.1.2"/>
+  </ItemGroup>
+</Project>
