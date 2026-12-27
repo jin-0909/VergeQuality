@@ -12,6 +12,15 @@ __pycache__/
 *.pdb
 *.exe
 *.dll
+*.msi
+*.msix
+*.appx
+*.appxbundle
+*.msixbundle
+*.cab
+*.nupkg
+*.7z
+*.rar
 *.zip
 *.log
 *.tmp
