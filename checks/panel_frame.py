@@ -36,6 +36,10 @@ time.sleep(.675)
 rect=w.RECT()
 dwm=c.windll.dwmapi
 assert dwm.DwmGetWindowAttribute(window,9,c.byref(rect),c.sizeof(rect))==0
+if sys.getwindowsversion().build>=22000:
+    corners=c.c_int()
+    assert dwm.DwmGetWindowAttribute(window,33,c.byref(corners),c.sizeof(corners))==0
+    assert corners.value==2, ('expected DWMWCP_ROUND',corners.value)
 user.GetWindowThreadProcessId(window,c.byref(pid))
 assert user.IsWindowVisible(window) and pid.value==process.pid
 image=ImageGrab.grab((rect.left,rect.top,rect.right,rect.bottom),all_screens=True)

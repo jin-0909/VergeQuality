@@ -1,6 +1,6 @@
 # Verge 优选 · VergeQuality
 
-Windows 上的 Clash Verge Rev 辅助工具。通过托盘面板查看代理流量、切换地区和控制系统代理与 TUN。使用 C#、WinUI 3 和 .NET 10 开发，当前版本 **4.2.0**。本项目独立于 Clash Verge Rev。
+Windows 上的 Clash Verge Rev 辅助工具。通过托盘面板查看代理流量、切换地区和控制系统代理与 TUN。使用 C#、WinUI 3 和 .NET 10 开发，当前版本 **4.2.1**。本项目独立于 Clash Verge Rev。
 
 > **仅发布源码。** 本仓库不提供安装包、便携版或其他预编译程序。GitHub 的 “Download ZIP” 下载的是源代码。第三方构建未经本项目维护者验证。
 

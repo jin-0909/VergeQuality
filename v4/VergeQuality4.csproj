@@ -14,7 +14,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>VergeQuality4</RootNamespace>
-    <Version>4.2.0</Version>
+    <Version>4.2.1</Version>
     <PublishReadyToRun>false</PublishReadyToRun>
     <DebugType>none</DebugType>
     <EnableMsixTooling>false</EnableMsixTooling>

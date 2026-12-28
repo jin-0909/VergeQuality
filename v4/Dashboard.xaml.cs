@@ -149,7 +149,7 @@ internal sealed partial class Dashboard:Window
             Card(Row(H("启动方式"),start),Note("登录后启动会收进托盘。跟随 Clash 会在登录后待机，检测到 Clash 启动时开始工作。关闭窗口后仍在托盘运行。"));
             Card(H("隐私和流量"),Note("IPQuery 通过代理检测出口。健康检查访问 gstatic，短时测速访问 Cloudflare 和 1.1.1.1。应用和域名统计仅在内存中处理。"),
                 Btn(o.Private?"显示出口 IP":"隐藏出口 IP",app.Mask));
-            Card(Row(H("Verge 优选   4.2.0"),Line(Btn("卸载",Remove),Btn("退出助手",app.Quit))),Note("适配 Clash Verge Rev 2.6.0。非 Clash Verge 官方应用。"));
+            Card(Row(H("Verge 优选   4.2.1"),Line(Btn("卸载",Remove),Btn("退出助手",app.Quit))),Note("适配 Clash Verge Rev 2.6.0。非 Clash Verge 官方应用。"));
         }
         Traffic(app.Last);
     }

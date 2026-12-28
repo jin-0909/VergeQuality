@@ -53,7 +53,7 @@ internal sealed class Native : IDisposable
     {
         activate=activated;var hwnd=WindowNative.GetWindowHandle(owner);
         data=new(){Size=Marshal.SizeOf<IconData>(),Window=hwnd,Id=1,Flags=7,Callback=0x8294,
-            Icon=Icon(),Tip="Verge 优选 4.2.0",Info="",Label=""};
+            Icon=Icon(),Tip="Verge 优选 4.2.1",Info="",Label=""};
         handler=Callback;SetWindowSubclass(hwnd,handler,1,0);Shell_NotifyIconW(0,ref data);
     }
     int notificationPage=1;
@@ -95,9 +95,12 @@ internal sealed class Native : IDisposable
         p.IsMaximizable=p.IsMinimizable=p.IsResizable=false;p.SetBorderAndTitleBar(true,false);p.IsAlwaysOnTop=true;
         var h=WindowNative.GetWindowHandle(window);
         SetWindowLongPtrW(h,-20,(GetWindowLongPtrW(h,-20)|0x80)&~0x40000);
-        int rounded=3,systemBorder=-1;
-        DwmSetWindowAttribute(h,33,ref rounded,4);
-        DwmSetWindowAttribute(h,34,ref systemBorder,4);
+        if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22000)){
+            const int DWMWA_WINDOW_CORNER_PREFERENCE=33, DWMWA_BORDER_COLOR=34, DWMWCP_ROUND=2;
+            int corners=DWMWCP_ROUND,systemBorder=-1;
+            DwmSetWindowAttribute(h,DWMWA_WINDOW_CORNER_PREFERENCE,ref corners,sizeof(int));
+            DwmSetWindowAttribute(h,DWMWA_BORDER_COLOR,ref systemBorder,sizeof(int));
+        }
     }
     public static double Dpi(Window w)=>GetDpiForWindow(WindowNative.GetWindowHandle(w))/96d;
     public static void MenuTheme(Window w,bool dark){
