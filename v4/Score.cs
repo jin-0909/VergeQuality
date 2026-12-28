@@ -92,10 +92,10 @@ internal sealed class History
             .Concat(ready.DistinctBy(n=>n.Split(']')[0])).Concat(ready);
         return order.Distinct().Take(Math.Clamp(limit-Used,0,4)).ToArray();
     }
-    public async Task<string> Probe(Plan plan,string region,string current,string[] pool,int limit,string core,JsonObject cfg,CancellationToken ct)
+    public async Task<string> Probe(Plan plan,string region,string current,string[] pool,int limit,string core,JsonObject cfg,CancellationToken ct,Journal? log=null)
     {
         if(limit==0)return "已关闭下载测速";
-        if(Used>=limit)return "今日共享测速额度已用完";
+        if(Used>=limit){log?.Add(EventKind.测速额度用尽);return "今日共享测速额度已用完";}
         if(pool.Length<2)return "不足两条可测线路";
         long next=Rounds.GetValueOrDefault(region)+10800;
         if(Now<next)return $"下轮最早 {DateTimeOffset.FromUnixTimeSeconds(next).LocalDateTime:MM-dd HH:mm}";
@@ -104,6 +104,9 @@ internal sealed class History
         ct.ThrowIfCancellationRequested();Used+=picks.Length;Rounds[region]=Now;Store();
         try{
             await Speed.Measure(core,cfg,plan,picks,Tests,ct,count=>{Calendar();Downloaded+=count;});
+            log?.Add(EventKind.测速);
+            if(picks.Any(n=>Tests[n].Mbps<=0))log?.Add(EventKind.下载未完成);
+            if(picks.Any(n=>Tests[n].Loss==null))log?.Add(EventKind.UDP无回包);
             return $"本轮采样 {picks.Length} 条";
         }finally{Store();}
     }

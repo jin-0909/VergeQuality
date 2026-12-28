@@ -23,17 +23,24 @@ public partial class App : Application {
     public App(){
         InitializeComponent();
         UnhandledException+=(_,e)=>{
+            Engine.Log.Add(EventKind.界面,e.Exception);
             if(Program.Preview)File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"preview-error.txt"),e.Exception.ToString());
         };
     }
     protected override void OnLaunched(LaunchActivatedEventArgs args) {
         try{
+            if(!Program.Preview){
+                Engine.Log.Enable(Options.Diagnostics);
+                Engine.Log.Add(EventKind.启动);
+                Engine.Lookup.Log=Engine.Log;
+            }
             main=new Dashboard(this);
             Tray=new Native(main,id=>main.DispatcherQueue.TryEnqueue(()=>Action(id)));
             if(Program.Preview){Preview();return;}
             if(!Program.Silent)Open(0);
             timer.Tick+=(_,_)=>Tick();timer.Start();Tick();
         }catch(Exception ex){
+            Engine.Log.Add(EventKind.启动,ex);
             if(Program.Preview)File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"preview-error.txt"),ex.ToString());
             else if(!Program.Silent)Native.Alert("无法打开主界面："+ex.Message);
             Environment.ExitCode=1;Exit();
@@ -56,7 +63,7 @@ public partial class App : Application {
         var before=State;
         try{
             if(await Task.Run(()=>Engine.Changed(before))&&before==State&&!Busy&&!Quitting)Run("watch");
-        }catch{nextSync=0;}
+        }catch(Exception ex){Engine.Log.Add(EventKind.监视设置,ex);nextSync=0;}
         finally{watching=false;}
     }
     void Action(int id){
@@ -72,7 +79,7 @@ public partial class App : Application {
         try{
             var copy=JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(Options))!;
             update(copy);copy.Store();Engine.Settings=copy;Run("policy");
-        }catch(Exception e){notice=Engine.Message(e);Paint();}
+        }catch(Exception e){Engine.Log.Add(EventKind.偏好设置,e);notice=Engine.Message(e);Paint();}
     }
     internal void ToggleFeed(Subscription feed,bool enabled){
         SavePolicy(o=>o.Sources[feed.Id]=feed.Policy with{Off=!enabled});
@@ -94,6 +101,7 @@ public partial class App : Application {
         if(Quitting||Busy||Program.Preview)return;
         Busy=true;notice="";if(main.VisibleNow)main.Status();if(panel?.VisibleNow==true)panel.Paint();
         try{
+            if(action!=""&&action!="watch")Engine.Log.Add(EventKind.操作开始,stage:Journal.Action(action));
             if(action=="budget"){
                 int budget=int.Parse(value);
                 Ensure(budget is >=0 and <=1024,"请输入 0 至 1024 之间的整数。");
@@ -112,6 +120,7 @@ public partial class App : Application {
             if(action==""&&Options.Startup()==2&&!Engine.ClashUp()&&!main.VisibleNow)State=new(){Status="跟随 Clash 待机中"};
             else State=await Task.Run(()=>Engine.Refresh(action,value));
         }catch(Exception ex){
+            Engine.Log.Add(Journal.Action(action),ex);
             notice=Engine.Message(ex);
             if((action is "tun" or "proxy")&&!Quitting)State=await Task.Run(()=>Engine.Refresh());
         }
@@ -137,15 +146,15 @@ public partial class App : Application {
             if(Quitting||source!=meter)return;
             Last=current;if(main.VisibleNow)main.Traffic(current);panel?.Traffic(current);
             if(!Busy&&(State.Mode!=rt.Text("mode")||State.Proxy!=proxy||State.Tun!=rt["tun"].Flag("enable")))Run();
-        }catch{nextSample=Environment.TickCount64+4000;}
+        }catch(Exception ex){Engine.Log.Add(EventKind.连接采样,ex);nextSample=Environment.TickCount64+4000;}
         finally{sampling=false;}
     }
     internal async void Quit(){
         if(Quitting)return;Quitting=true;timer.Stop();panel?.HidePanel();main.Status();
         Engine.Lifetime.Cancel();
         while(Busy)await Task.Delay(60);
-        try{if(!Program.Preview)await Task.Run(Engine.Release);}
-        catch{if(!Program.Silent)Native.Alert("内核无法连接，未能解除固定。请在 Clash 中检查当前地区的节点。");}
+        try{if(!Program.Preview)await Task.Run(Engine.Release);Engine.Log.Add(EventKind.退出);}
+        catch(Exception ex){Engine.Log.Add(EventKind.退出,ex,EventKind.交还内核);if(!Program.Silent)Native.Alert("内核无法连接，未能解除固定。请在 Clash 中检查当前地区的节点。");}
         Tray.Dispose();panel?.Close();main.Close();Exit();
     }
     async void Preview(){
@@ -198,6 +207,7 @@ public partial class App : Application {
                 if(index==4)await Capture(main.Surface,"subscriptions");
             }
             await Capture(main.Surface,"settings");
+            await main.DemoReport();await Task.Delay(260);await Capture(main.Surface,"diagnostics");
             State.Warning="系统代理：开启 → 关闭";State.Pending=true;State.Proxy=false;State.Managed=false;
             State.Status="网络设置有变化，请在运行总览确认";State.Reason=State.ProbeStatus="";
             Open(0);await Task.Delay(320);await Capture(main.Surface,"guard");

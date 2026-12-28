@@ -48,6 +48,7 @@ internal sealed partial class Engine
             History.Store();
             v.Pin=next??"";v.Managed=next!=null;
             v.Node=(await Verify(v.Pin))[region].Text("now");
+            if(next==null)Log.Add(EventKind.交还内核);
         }
         bool delayOnly=region==Fast||Settings.Budget==0;
         if(delayOnly){
@@ -56,7 +57,9 @@ internal sealed partial class Engine
             }
             v.Status="内核低延迟优选中";v.Reason="由内核按延迟选线，本组不执行下载测速。";return;
         }
-        if(!HasNetwork()||History.Now<retryAfter.GetValueOrDefault(region)){
+        bool online=HasNetwork();
+        if(!online||History.Now<retryAfter.GetValueOrDefault(region)){
+            Log.Add(online?EventKind.线路冷却:EventKind.网络不可用);
             v.Status="网络不可用或正在等待复测，保留当前线路。";return;
         }
         bool failure=pin!=""&&(!v.Health.ContainsKey(pin)||pin!=v.Node);
@@ -67,13 +70,16 @@ internal sealed partial class Engine
             if(await Check(pin)){v.Status="当前线路已恢复，保留原选择。";return;}
         }
         if(live.Count==0){
+            Log.Add(EventKind.无健康线路);
             v.Status="暂无健康线路，等待内核复测。";
             if(failure)retryAfter[region]=History.Now+120;
             return;
         }
         if(!failure){
             var measurable=History.Shortlist(preferred.Where(s=>plan.CanProbe(s.Node)).ToList(),v.Node);
-            v.ProbeStatus=await History.Probe(plan,region,v.Node,measurable,Settings.Budget,v.Core,cfg,ct);
+            v.Stage=EventKind.测速;
+            v.ProbeStatus=await History.Probe(plan,region,v.Node,measurable,Settings.Budget,v.Core,cfg,ct,Log);
+            v.Stage=EventKind.综合选线;
             v.Scores=History.Rank(live);
         }
         var ranked=v.Scores.Where(s=>!History.Cooldown.ContainsKey(s.Node)&&(primary.Count==0||!plan.Backup(s.Node))).ToList();
@@ -85,6 +91,7 @@ internal sealed partial class Engine
         if(primary.Count>0&&best==null&&live.Any(s=>plan.Backup(s.Node)))
             best=candidates.Contains(pin)?pin:candidates.FirstOrDefault();
         if(!failure&&protect&&(best??"")!=pin&&await BusyChat()){
+            Log.Add(EventKind.保护暂缓);
             v.Status="ChatGPT 正在使用本组，暂缓自动换线。";return;
         }
         if(!failure&&best==null){
@@ -104,11 +111,15 @@ internal sealed partial class Engine
         string original=v.Node;
         foreach(var target in attempts){
             if(!HasNetwork()||!await Check(target)){
+                Log.Add(EventKind.候选复测失败);
                 if(HasNetwork()&&!failure){History.Cooldown[target]=History.Now+300;History.Store();}
                 continue;
             }
             if(protect){
+                v.Stage=EventKind.服务检查;
                 int status=TestChat!=null?await TestChat(target):await Chat.Check(v.Core,cfg,plan,target,ct);
+                Log.Add(EventKind.服务检查,http:status);
+                v.Stage=EventKind.综合选线;
                 if(status!=200){
                     retryAfter[region]=History.Now+300;
                     v.Status="保留原线路：ChatGPT 检查"+(status==0?"未连通。":$"返回 HTTP {status}。");
@@ -116,6 +127,7 @@ internal sealed partial class Engine
                     History.Log(region,v.Node,v.Node,v.Status);return;
                 }
                 if(!failure&&await BusyChat()){
+                    Log.Add(EventKind.保护暂缓);
                     v.Status="检测到 ChatGPT 会话，保留当前线路。";return;
                 }
             }
@@ -125,6 +137,7 @@ internal sealed partial class Engine
                         History.Cooldown.Remove(pin);
                         await SetPin(pin);History.Log(region,original,pin,"原线路复测恢复，停止故障转移");
                     }
+                    Log.Add(EventKind.原线路恢复);
                     v.Status="原线路已恢复，取消故障转移。";return;
                 }
                 History.Cooldown[pin]=History.Now+600;
@@ -138,6 +151,7 @@ internal sealed partial class Engine
                     ranked.Count==0?"主力订阅已可用。":ranked[0].Node!=target?"分差在 4 分内，保持当前线路。":
                     target==original?"当前节点综合分最高，验证通过。":"按综合分选线，切换后验证通过。";
                 History.Log(region,failure?pin:original,target,v.Reason,failure);
+                Log.Add(failure?EventKind.故障转移:EventKind.自动固定);
                 v.Status=failure?"已切换至备用线路":"综合优选中";v.Backups=Spare(target);return;
             }
             History.Cooldown[target]=History.Now+600;
@@ -145,10 +159,11 @@ internal sealed partial class Engine
             if(recover)History.Cooldown.Remove(pin);
             await SetPin(recover?pin:null);
             History.Log(region,target,v.Node,recover?"验证失败，回退原线路":"验证失败，解除助手固定");
+            Log.Add(EventKind.验证回退);
             if(recover){v.Status="备用验证失败，已恢复原线路。";return;}
         }
         retryAfter[region]=History.Now+120;
         v.Backups=Spare(pin);v.Status=failure?"暂未找到可用备用线路，稍后复测。":"候选线路验证失败，暂缓切换。";
-        if(failure)History.Log(region,pin,v.Node,v.Status);
+        if(failure){Log.Add(EventKind.备选耗尽);History.Log(region,pin,v.Node,v.Status);}
     }
 }

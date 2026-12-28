@@ -79,7 +79,9 @@ File.WriteAllText(Engine.Script(root),orig);Populate(2);
 using var core=await Speed.Start(exe,root,doc);
 try{
     await Task.Delay(650);
+    JournalTests();
     var e=new Engine();e.Settings.Config=root;
+    e.Log.Enable(true);
     async Task<View> Test(string a="",string val=""){
         var v=await e.Refresh(a,val);Console.WriteLine($"{a}: {v.Status} {v.Ready} {v.Plan?.Nodes.Count}");
         Ensure(v.Ready,"not ready");return v;
@@ -122,6 +124,10 @@ try{
     Ensure(!(await Test("accept",warned.Warning)).Pending,"accept protection");
     await Test("region",All);
     await Failover(api,e,plan,all,doc);
+    var report=e.Log.Report(60,"v1.19.35");
+    Ensure(report.Text.Contains("服务检查  HTTP 403")&&report.Text.Contains("故障转移")&&
+        report.Text.Contains("手动节点")&&report.Text.Contains("写入配置")&&report.Text.Contains("有变更提醒")&&
+        !report.Text.Contains("同名")&&!report.Text.Contains("日本")&&!report.Text.Contains("127.0.0.1")&&!report.Text.Contains(root),"event integration");
     await api.Apply(plan.Merge(doc,await api.Call("/configs")));
     Console.WriteLine("4.1 PASS: full groups, manual choice, release, stale configuration, re-enable, guard, failover");
     var v=await Test("region",Prefix+"芬兰");Ensure(v.Region==Prefix+"芬兰","region failed");
@@ -149,6 +155,58 @@ try{
     Ensure(History.Winner(ranks,"A")=="B","rank failed");
     Console.WriteLine("PASS: deployment, add/delete/empty, switch, scoring, profiles, release, manual pin, mode changes, uninstall, custom and edited JS");
 }finally{Speed.Stop(core);Directory.Delete(tmp,true);}
+
+static void JournalTests(){
+    var file=FileAt("diagnostics-v1.jsonl");
+    string secret="PRIVATE-EXAMPLE https://test.invalid/key?token=fake 192.0.2.5";
+    long now=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+    var log=new Journal{Clock=()=>now};
+    log.Enable(true);
+    log.Add(EventKind.启动);
+    now+=8L*86400000;
+    log.Add(EventKind.服务检查,http:403);
+    now+=3600000;
+    var view=new View{Region=secret,Node=secret,Status=secret,Mode=secret,Warning=secret,Version=secret,Root=secret};
+    var summary=HealthSummary.From(view,new Options());
+    var error=new HttpRequestException(secret,null,System.Net.HttpStatusCode.TooManyRequests);
+    for(int i=0;i<10;i++)log.Add(Journal.Action(secret),error,EventKind.连接内核,elapsed:10+i,summary:summary);
+    string raw=File.ReadAllText(file);
+    Ensure(!raw.Contains("PRIVATE")&&!raw.Contains("invalid")&&File.ReadLines(file).Count()==2,"log rotation or suppression");
+    var snapshot=log.Report(60,secret);
+    Ensure(snapshot.Lines.Length==2&&snapshot.Lines[0].Contains("HTTP 429")&&snapshot.Lines[1].Contains("HTTP 403")&&
+        !snapshot.Text.Contains("PRIVATE")&&!snapshot.Text.Contains("192.0.2.5")&&!snapshot.Text.Contains("invalid"),"report range or redaction");
+    now++;
+    Ensure(log.Report(60,"").Lines.Length==1&&log.Report(15,"").Lines.Length==1&&log.Report(10080,"").Lines.Length==2,"range precision");
+    File.AppendAllText(file,secret+"\n"+JsonSerializer.Serialize(new{At=now,Kind=(int)EventKind.启动,Unexpected=secret})+"\n");
+    var filtered=log.Report(15,"");
+    Ensure(!filtered.Text.Contains("PRIVATE")&&filtered.Lines.Length==2&&log.Incomplete,"ignore unknown fields and malformed lines");
+    log.Enable(false);log.Add(EventKind.退出);
+    Ensure(log.Report(15,"").Lines.Length==2,"disabled");
+    var resumed=new Journal{Clock=()=>now};
+    resumed.Enable(true);
+    Parallel.For(0,40,i=>resumed.Add(EventKind.服务检查,http:200));
+    Ensure(resumed.Report(15,"").Lines.Length==42,"concurrent journal");
+    resumed.Clear();
+    Ensure(!File.Exists(file)&&resumed.Report(60,"").Lines.Length==0&&snapshot.Lines.Length==2,"clear or preview mutated");
+    foreach(int minutes in new[]{15,60,360,1440,4320,10080}){
+        resumed.Add(EventKind.启动);
+        now+=minutes*60000L;
+        Ensure(resumed.Report(minutes,"").Lines.Length==1,"inclusive time boundary");
+        now++;
+        Ensure(resumed.Report(minutes,"").Lines.Length==0,"exclusive time boundary");
+        resumed.Clear();
+    }
+    var line=JsonSerializer.Serialize(new JournalEntry(now,EventKind.启动))+"\n";
+    File.WriteAllText(file,string.Concat(Enumerable.Repeat(line,(2*1024*1024-10)/line.Length)));
+    resumed.Add(EventKind.退出);
+    Ensure(new FileInfo(file).Length<1100000&&resumed.Report(60,"").Lines.First().Contains("退出"),"size trim");
+    resumed.Clear();
+    Directory.CreateDirectory(file);
+    resumed.Add(EventKind.启动);
+    Ensure(resumed.Incomplete,"unwritable log");
+    Directory.Delete(file);
+    Console.WriteLine("4.2.2 PASS: time windows, retention, size cap, deduplication, privacy, malformed rows, restart, opt-out, concurrent writes, clear, I/O failure");
+}
 
 static void Regression(){
     Ensure(Subscription.Rate("日本 01 · 0.5x")==.5&&Subscription.Rate("2倍率")==2&&Subscription.Rate("香港 x3")==3&&

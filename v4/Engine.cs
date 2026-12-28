@@ -11,6 +11,7 @@ internal sealed class Options
     public bool ChatGuard{get;set;}=true;
     public bool Notify{get;set;}=true;
     public bool PanelBlur{get;set;}
+    public bool Diagnostics{get;set;}=true;
     public Dictionary<string,SourcePolicy> Sources{get;set;}=new();
     public Dictionary<string,NodePolicy> Lines{get;set;}=new();
     public Dictionary<string,int> Counts{get;set;}=new();
@@ -47,6 +48,7 @@ internal sealed class View
     public string[] Candidates=[],Backups=[];
     public string Reason="",ProbeStatus="",Pin="",Warning="";
     public bool ManualPin,Pending;
+    public EventKind Stage;
     public long Downloaded;
     public DateTime Updated=DateTime.Now;
 }
@@ -54,6 +56,7 @@ internal sealed partial class Engine
 {
     public Options Settings=Load<Options>("options.json");
     public History History=Load<History>("scores.json");
+    internal readonly Journal Log=new();
     public volatile Api? Pipe;
     public readonly Gateways Switches=new();
     public readonly ExitLookup Lookup=new();
@@ -115,17 +118,21 @@ internal sealed partial class Engine
     public async Task<View> Refresh(string action="",string value="")
     {
         await Lock.WaitAsync();
-        var v=new View();
+        var v=new View{Stage=EventKind.读取配置};
+        var started=Stopwatch.StartNew();
+        Exception? failure=null;
         try{
             Settings.Budget=Math.Clamp(Settings.Budget,0,1024);
             History.Calendar();
             await Sync(v,action,value);
             return v;
         }
-        catch(Exception ex){v.Status=Message(ex);v.Ready=false;return v;}
+        catch(Exception ex){failure=ex;v.Status=Message(ex);v.Ready=false;return v;}
         finally{
             v.Used=History.Used;v.Downloaded=History.Downloaded;v.Changes=History.Changes.ToArray();
             v.Samples=new(History.Tests);v.Ranked=History.Rank(v.Health.Values);
+            Log.Add(Journal.Action(action),failure,failure!=null?v.Stage:default,
+                elapsed:started.ElapsedMilliseconds,summary:HealthSummary.From(v,Settings));
             v.Updated=DateTime.Now;Lock.Release();
         }
     }
@@ -134,21 +141,26 @@ internal sealed partial class Engine
         var ct=Lifetime.Token;ct.ThrowIfCancellationRequested();
         var record=Record();v.Installed=record!=null;
         Discover(v,record);
-        if(!ClashUp()){Pipe=null;Guard.Reset();return;}
+        if(!ClashUp()){Pipe=null;Guard.Reset();Log.Add(EventKind.等待内核);return;}
         var cfg=Yaml(Config(v.Root));var api=new Api(cfg);
+        v.Stage=EventKind.连接内核;
         if(Pipe?.Name==api.Name){api.Dispose();api=Pipe;}else Pipe=api;
         var rt=await api.Call("/configs");var version=await api.Call("/version");
         Ensure(version.Flag("meta")&&rt["mode"]!=null,"不兼容的 Mihomo 内核。");
         v.Mode=rt.Text("mode");v.Tun=rt["tun"].Flag("enable");v.Proxy=Gateways.ProxyOn();v.Online=true;
         v.Version=version.Text("version");var groups=await api.Groups();var providers=await api.Providers();
+        v.Stage=EventKind.解析订阅;
         var plan=v.Plan=new Plan(v.Root,Settings);var main=v.Main=Plan.Selector(cfg);
+        if(plan.Quarantined||plan.Feeds.Values.Any(f=>f.Hold!=""))Log.Add(EventKind.订阅保护);
         Ensure(groups[main].Text("type")=="Selector","主策略组尚未就绪，请稍后重试。");
+        v.Stage=EventKind.检查脚本;
         var path=Script(v.Root);
         Ensure(File.Exists(path)&&new FileInfo(path).LinkTarget==null&&new DirectoryInfo(Path.GetDirectoryName(path)!).LinkTarget==null,"全局脚本缺失或为链接，已停止自动写入。");
         var before=File.ReadAllBytes(path);var digest=Hash(before);var old=Decode(before);
         var legacy=old.StartsWith("// VergeQuality 2 |");
         v.Old=OldUp();
         bool conflict=record!=null&&record.LastHash!=digest&&record.Pending!=digest;
+        if(conflict)Log.Add(EventKind.配置冲突);
         v.Custom=record==null&&!Blank(old);v.Approval=digest;
         string? tip=null;
         if(v.Old)tip="3.0 正在运行，当前只读。请从旧版托盘退出后再接管。";
@@ -159,6 +171,7 @@ internal sealed partial class Engine
         else if(plan.Nodes.Count==0&&plan.Feeds.Count!=0)tip=plan.Quarantined?"订阅更新异常，已暂停同步，请检查订阅管理。":"暂无参与优选的线路，请在订阅管理中启用。";
         else if(!plan.Valid)tip="请选择含 proxies 节点列表的远程订阅。";
         if(!v.Old&&record!=null&&!conflict&&!Settings.Disabled&&!Settings.Paused&&plan.Nodes.Count==0&&!plan.Quarantined){
+            v.Stage=EventKind.撤回配置;
             var empty=Encoding.UTF8.GetBytes(plan.Script);
             if(groups[Menu]!=null){
                 var clean=plan.Merge(cfg,rt);await Speed.Verify(v.Core,v.Root,clean);
@@ -175,6 +188,7 @@ internal sealed partial class Engine
                 Record(record with{LastHash=Hash(empty),Pending=""});
             }
             History.Clean(plan);History.Store();
+            if(digest!=Hash(empty))Log.Add(EventKind.撤回配置);
         }
         if(tip!=null)
         {
@@ -194,9 +208,11 @@ internal sealed partial class Engine
         var desired=Encoding.UTF8.GetBytes(plan.Script);
         if(needed||digest!=Hash(desired)||record==null)
         {
+            v.Stage=EventKind.校验配置;
             var merged=plan.Merge(cfg,rt);
             await Speed.Verify(v.Core,v.Root,merged);await Speed.Verify(v.Core,v.Root,plan.Merge(cfg,rt,true));
             ct.ThrowIfCancellationRequested();
+            v.Stage=EventKind.写入配置;
             Ensure(File.ReadAllBytes(path).SequenceEqual(before)&&Yaml(Path.Combine(v.Root,"profiles.yaml")).Text("current")==plan.Active,"订阅正在变化，等待下次同步。");
             if(record==null)
             {
@@ -228,12 +244,14 @@ internal sealed partial class Engine
                     groups=await api.Groups();
                 }
                 Record(record with{LastHash=Hash(desired),Pending="",Core=v.Core});
+                Log.Add(EventKind.写入配置);
             }catch{
                 if(Hash(File.ReadAllBytes(path))==Hash(desired))Write(path,before);
-                if(needed)try{await api.Apply(cfg);}catch{}
+                if(needed)try{await api.Apply(cfg);Log.Add(EventKind.配置回滚);}catch(Exception ex){Log.Add(EventKind.配置回滚,ex);}
                 throw;
             }
         }
+        v.Stage=EventKind.核对状态;
         if(record!.Pending!="")Record(record with{LastHash=Hash(desired),Pending=""});
         if(Settings.Disabled){Settings.Paused=Settings.Disabled=false;Settings.RestoredConfig="";Settings.Store();}
         v.Installed=true;v.Custom=false;v.Ready=true;
@@ -283,10 +301,12 @@ internal sealed partial class Engine
             v.Status=v.Warning==""?"正在确认外部设置变化…":"网络设置有变化，请在运行总览确认";
             return;
         }
-        if(v.Mode!="rule"||!History.UsingMenu)v.Status="当前为其他策略，综合优选待机。";
+        if(v.Mode!="rule"||!History.UsingMenu){Log.Add(EventKind.选择待机);v.Status="当前为其他策略，综合优选待机。";}
         else if(v.Region!=""&&plan.Members.TryGetValue(v.Region,out var names)){
+            v.Stage=EventKind.综合选线;
             await Optimize(api,v,cfg,names,ct);
         }
+        v.Stage=EventKind.查询出口;
         v.Info=await Lookup.Get(api,rt,action is "refresh" or "region" or "pick");
     }
     void ImportBudget(string root,JsonObject groups)
@@ -322,6 +342,7 @@ internal sealed partial class Engine
             History.Owned.Remove(r);
         }
         History.Store();
+        Log.Add(EventKind.交还内核);
     }
     public async Task Restore(bool uninstall)
     {

@@ -58,6 +58,7 @@ internal sealed class Gateways
 }
 internal sealed class ExitLookup
 {
+    internal Journal? Log {get;set;}
     JsonObject? cache;string key="";DateTime retry,stamp;
     public async Task<JsonObject> Get(Api api,JsonObject rt,bool force)
     {
@@ -95,12 +96,13 @@ internal sealed class ExitLookup
                 }};
             using var client=new HttpClient(handler){MaxResponseContentBufferSize=32768};
             using var resp=await client.GetAsync("https://"+host+"/?format=json",ct);
-            if((int)resp.StatusCode is 429 or 403){retry=DateTime.Now.AddMinutes(30);return error;}
+            if((int)resp.StatusCode is 429 or 403){Log?.Add(EventKind.查询出口,http:(int)resp.StatusCode);retry=DateTime.Now.AddMinutes(30);return error;}
             resp.EnsureSuccessStatusCode();var info=JsonNode.Parse(await resp.Content.ReadAsByteArrayAsync(ct))!.AsObject();
             if(!IPAddress.TryParse(info.Text("ip"),out _)||!await Follows(api,chain))return error;
             info["chain"]=ArrayOf(chain);info["time"]=DateTime.Now.ToString("HH:mm:ss");
             stamp=DateTime.Now;key=current;return cache=info;
-        }catch{
+        }catch(Exception ex){
+            Log?.Add(EventKind.查询出口,ex);
             return error;
         }
     }
