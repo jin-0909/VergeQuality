@@ -11,7 +11,8 @@ public partial class App : Application {
     internal bool Quitting,Busy;
     internal bool CanControl=>State.Online&&!State.Old&&!Busy;
     string notice="";
-    internal string Message=>Quitting?"正在交还内核选线…":Busy?"正在同步…":notice!=""?notice:State.Status;
+    string working="正在同步…";
+    internal string Message=>Quitting?"正在交还内核选线…":Busy?working:notice!=""?notice:State.Status;
     Dashboard main=null!;
     Quick? panel;
     MonitorData meter=new();
@@ -74,11 +75,12 @@ public partial class App : Application {
     }
     internal void Open(int page){panel?.HidePanel();main.Open(page);}
     internal void Picker(){panel?.HidePanel();main.Picker();}
-    internal void SavePolicy(Action<Options> update){
-        if(Busy||Quitting||Program.Preview)return;
+    internal void SavePolicy(Action<Options> update,string action="policy",string value=""){
+        if(Quitting||Program.Preview)return;
+        if(Busy){Paint();return;}
         try{
             var copy=JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(Options))!;
-            update(copy);copy.Store();Engine.Settings=copy;Run("policy");
+            update(copy);copy.Store();Engine.Settings=copy;Run(action,value);
         }catch(Exception e){Engine.Log.Add(EventKind.偏好设置,e);notice=Engine.Message(e);Paint();}
     }
     internal void ToggleFeed(Subscription feed,bool enabled){
@@ -99,6 +101,7 @@ public partial class App : Application {
     void Paint(){if(main.VisibleNow)main.Paint();if(panel?.VisibleNow==true)panel.Paint();}
     internal async void Run(string action="",string value=""){
         if(Quitting||Busy||Program.Preview)return;
+        working=action is "route-test" or "route-on" or "route-auto"?"正在检测 "+value+"，请稍候…":"正在同步…";
         Busy=true;notice="";if(main.VisibleNow)main.Status();if(panel?.VisibleNow==true)panel.Paint();
         try{
             if(action!=""&&action!="watch")Engine.Log.Add(EventKind.操作开始,stage:Journal.Action(action));
@@ -106,7 +109,7 @@ public partial class App : Application {
                 int budget=int.Parse(value);
                 Ensure(budget is >=0 and <=1024,"请输入 0 至 1024 之间的整数。");
                 Options.Budget=budget;Options.Store();
-                if(budget==0)await Task.Run(Engine.Release);
+                if(budget==0)await Task.Run(()=>Engine.ReleasePicks(false));
             }else if(action=="guard"){
                 Options.Guard=value=="on";Options.Store();Engine.Guard.Reset();
             }else if(action=="pause"){
@@ -118,7 +121,12 @@ public partial class App : Application {
                 await Task.Run(()=>Engine.Switches.Change(Engine.Pipe,action,value,State));
             }
             if(action==""&&Options.Startup()==2&&!Engine.ClashUp()&&!main.VisibleNow)State=new(){Status="跟随 Clash 待机中"};
-            else State=await Task.Run(()=>Engine.Refresh(action,value));
+            else{
+                var next=await Task.Run(()=>Engine.Refresh(action,value));
+                if(action.StartsWith("route-",StringComparison.Ordinal)&&next.Ready&&next.Node==State.Node&&next.Mode==State.Mode)
+                    next.Info??=State.Info;
+                State=next;
+            }
         }catch(Exception ex){
             Engine.Log.Add(Journal.Action(action),ex);
             notice=Engine.Message(ex);
@@ -159,16 +167,16 @@ public partial class App : Application {
     }
     async void Preview(){
         try{
-            var plan=new Plan();plan.Sources.Add("示例机场",12);plan.Sources.Add("示例订阅",12);
+            var plan=new Plan();plan.Sources.Add("示例机场",24);plan.Sources.Add("示例订阅",24);
             int j=0;
             foreach(var label in plan.Sources.Keys){
-                plan.Feeds[label]=new(){Id=label,Label=label,Updated=History.Now-2700,Count=12,Included=12,
+                plan.Feeds[label]=new(){Id=label,Label=label,Updated=History.Now-2700,Count=24,Included=24,
                     Total=200L<<30,Used=(j==0?65L:186L)<<30,Expiry=History.Now+(j==0?75:9)*86400,
                     Reset=DateTime.Today.AddDays(4+j),Policy=new(Reserve:j==1)};
                 j++;
             }
             plan.Active="示例机场";
-            foreach(var area in new[]{"日本","新加坡","香港","美国"}){
+            foreach(var area in new[]{"日本","新加坡","香港","美国","台湾","德国","英国","法国"}){
                 var nodes=Enumerable.Range(1,6).Select(i=>$"[{(i%2==0?"示例机场":"示例订阅")}] {area}高速 {i:00} · BGP").ToArray();
                 plan.Members[Prefix+area]=nodes;
                 foreach(var n in nodes){
@@ -201,10 +209,19 @@ public partial class App : Application {
             panel.TestPage("apps",false);await Task.Delay(380);panel.Traffic(Last);await Capture(panel.Surface,"connections");
             panel.TestPage("feeds");await Task.Delay(280);await Capture(panel.Surface,"feeds");
             panel.TestPage("modes");panel.TestPage("regions");panel.HidePanel();
-            foreach(int index in new[]{1,2,3,4,5}){
-                Open(index);await Task.Delay(280);
+            Options.Platforms.UnionWith(["ChatGPT","GitHub"]);
+            Options.Processes["Example.exe"]=false;Options.Processes["ExamplePlayer.exe"]=true;
+            State.Services["ChatGPT"]=new(){Active=true,Node=State.Node,Message="当前线路检测通过。",At=History.Now-120,
+                Tests=[new(State.Node,200,186),new(State.Backups[0],200,221),new(State.Backups[1],403,282)]};
+            State.Services["GitHub"]=new(){Active=true,Node=State.Backups[0]};
+            State.ServiceUsed=12;
+            panel.Toggle();panel.TestPage("platforms");await Task.Delay(280);await Capture(panel.Surface,"routes");panel.HidePanel();
+            foreach(int index in new[]{1,2,8,3,4,6,9,7,5}){
+                main.DemoPage(index);await Task.Delay(300);
+                if(index==8||index==9)await Capture(main.Surface,index==8?"nodes":"tests");
                 if(index==2||index==3)await Capture(main.Surface,index==2?"regions":"scores");
                 if(index==4)await Capture(main.Surface,"subscriptions");
+                if(index==6||index==7)await Capture(main.Surface,index==6?"platforms":"processes");
             }
             await Capture(main.Surface,"settings");
             await main.DemoReport();await Task.Delay(260);await Capture(main.Surface,"diagnostics");

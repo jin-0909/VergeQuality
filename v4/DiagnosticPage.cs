@@ -50,8 +50,7 @@ internal sealed partial class Dashboard
         var controls=Row(range,Line(preview,save));
         var extra=Stack(result,details);extra.Spacing=6;
         Card(Row(H("诊断日志"),Toggle(app.Options.Diagnostics,SetRecording)),
-            Note("仅在本机记录运行状态、选线结果和错误码。保留最近 7 天，最多 2 MiB。关闭后停止新增。"),
-            controls,Row(Note("先预览，再导出所有页。不含订阅链接、节点名、IP 或访问列表，不自动上传。"),clear),extra);
+            controls,Row(Note("先预览再导出。仅本机保存，最多 7 天 / 2 MiB。"),clear),extra);
     }
     void SetRecording(bool on){
         if(Program.Preview)return;

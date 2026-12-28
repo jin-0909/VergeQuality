@@ -9,6 +9,10 @@ internal sealed class Options
     public bool Disabled{get;set;}
     public bool Guard{get;set;}=true;
     public bool ChatGuard{get;set;}=true;
+    public HashSet<string> Platforms{get;set;}=[];
+    public Dictionary<string,bool> Processes{get;set;}=new();
+    public Dictionary<string,ServicePolicy> ServicePrefs{get;set;}=new();
+    public int ServiceLimit{get;set;}=576;
     public bool Notify{get;set;}=true;
     public bool PanelBlur{get;set;}
     public bool Diagnostics{get;set;}=true;
@@ -36,7 +40,7 @@ internal sealed record Manifest(string Root,string OriginalHash,string LastHash,
 internal sealed class View
 {
     public string Status="等待 Clash Verge 启动",Region="",Node="",Mode="",Main="",Core="",Root="",Install="",Version="",Approval="";
-    public int Used,Live,Total;
+    public int Used,Live,Total,ServiceUsed;
     public bool Ready,Installed,Managed,Tun,Proxy,Old,Custom,Online;
     public JsonObject? Info;
     public Plan? Plan;
@@ -49,6 +53,8 @@ internal sealed class View
     public string Reason="",ProbeStatus="",Pin="",Warning="";
     public bool ManualPin,Pending;
     public EventKind Stage;
+    public readonly Dictionary<string,ServiceView> Services=new();
+    public bool ProcessOff;
     public long Downloaded;
     public DateTime Updated=DateTime.Now;
 }
@@ -129,7 +135,7 @@ internal sealed partial class Engine
         }
         catch(Exception ex){failure=ex;v.Status=Message(ex);v.Ready=false;return v;}
         finally{
-            v.Used=History.Used;v.Downloaded=History.Downloaded;v.Changes=History.Changes.ToArray();
+            v.Used=History.Used;v.ServiceUsed=History.ServiceUsed;v.Downloaded=History.Downloaded;v.Changes=History.Changes.ToArray();
             v.Samples=new(History.Tests);v.Ranked=History.Rank(v.Health.Values);
             Log.Add(Journal.Action(action),failure,failure!=null?v.Stage:default,
                 elapsed:started.ElapsedMilliseconds,summary:HealthSummary.From(v,Settings));
@@ -148,6 +154,7 @@ internal sealed partial class Engine
         var rt=await api.Call("/configs");var version=await api.Call("/version");
         Ensure(version.Flag("meta")&&rt["mode"]!=null,"不兼容的 Mihomo 内核。");
         v.Mode=rt.Text("mode");v.Tun=rt["tun"].Flag("enable");v.Proxy=Gateways.ProxyOn();v.Online=true;
+        v.ProcessOff=rt.Text("find-process-mode")=="off";
         v.Version=version.Text("version");var groups=await api.Groups();var providers=await api.Providers();
         v.Stage=EventKind.解析订阅;
         var plan=v.Plan=new Plan(v.Root,Settings);var main=v.Main=Plan.Selector(cfg);
@@ -204,7 +211,10 @@ internal sealed partial class Engine
                 Ensure(key?.GetValue("VergeQualityDesktop")==null,"请先把 3.0 的启动方式改为手动并退出。");
             }
         }
-        bool needed=!plan.Matches(groups,providers)||!groups[main].Strings("all").Contains(Menu);
+        bool needed=!plan.Matches(groups,providers)||!groups[main].Strings("all").Contains(Menu)||
+            plan.Routes.Any&&!await plan.Routes.Applied(api);
+        if(groups.Any(g=>Routing.Reserved.Contains(g.Key)))
+            Ensure(record!=null&&groups.ContainsKey(Menu),"应用自定义分组重名，请检查 Clash 配置。");
         var desired=Encoding.UTF8.GetBytes(plan.Script);
         if(needed||digest!=Hash(desired)||record==null)
         {
@@ -229,6 +239,12 @@ internal sealed partial class Engine
                     var prev=groups[main].Text("now");var region=groups[Menu].Text("now");if(region=="")region=History.Region;
                     await api.Apply(merged);var fresh=await api.Groups();providers=await api.Providers();
                     Ensure(plan.Matches(fresh,providers),"分组与订阅不一致，已撤回本轮修改。");
+                    Ensure(await plan.Routes.Applied(api),"应用分流未生效，已请求还原。");
+                    foreach(var service in plan.Routes.Services){
+                        var previousNode=groups[service.Group].Text("now");
+                        var next=plan.Nodes.ContainsKey(previousNode)?previousNode:main;
+                        if(fresh[service.Group].Text("now")!=next)await api.Choose(service.Group,next);
+                    }
                     if(plan.Members.ContainsKey(region)&&fresh[Menu].Text("now")!=region)await api.Choose(Menu,region);
                     foreach(var m in plan.Members){
                         if(m.Key==Manual){
@@ -294,12 +310,26 @@ internal sealed partial class Engine
             Settings.Counts[feed.Id]=feed.Count;changed=true;
         }
         if(changed)Settings.Store();
+        foreach(var key in History.ServiceOwned.Keys.Where(k=>!Settings.Platforms.Contains(k)).ToArray())History.ServiceOwned.Remove(key);
+        foreach(var key in serviceCache.Keys.Where(k=>!Settings.Platforms.Contains(k)).ToArray())serviceCache.Remove(key);
         History.Region=groups[Menu].Text("now");History.Store();
         Describe(v,groups,providers);
         if(Settings.Guard&&Guard.Observe(ControlState.Read(v,groups),action)){
             v.Pending=true;v.Warning=Guard.Warning;
             v.Status=v.Warning==""?"正在确认外部设置变化…":"网络设置有变化，请在运行总览确认";
             return;
+        }
+        if(plan.Routes.Services.Length>0){
+            v.Stage=EventKind.专线测试;
+            try{await RunServices(api,v,cfg,groups,action,value,ct);}
+            catch(Exception e) when(!ct.IsCancellationRequested){
+                Log.Add(EventKind.专线测试,e);
+                if(v.Services.TryGetValue(value.Split('\n')[0],out var failed))failed.Message=Message(e);
+                else {v.Status=Message(e);return;}
+            }
+        }
+        if(action.StartsWith("route-",StringComparison.Ordinal)){
+            v.Status=v.Services.GetValueOrDefault(value.Split('\n')[0])?.Message??"应用规则已更新。";return;
         }
         if(v.Mode!="rule"||!History.UsingMenu){Log.Add(EventKind.选择待机);v.Status="当前为其他策略，综合优选待机。";}
         else if(v.Region!=""&&plan.Members.TryGetValue(v.Region,out var names)){
@@ -331,12 +361,24 @@ internal sealed partial class Engine
             v.Total=members.Length;v.Live=live.Count;v.Scores=History.Rank(live);
         }
     }
-    public async Task Release()
+    public Task Release()=>ReleasePicks(true);
+    internal async Task ReleasePicks(bool includePlatforms)
     {
         Guard.Reset();
-        if(History.Owned.Count==0||Record() is not Manifest record||!ClashUp())return;
+        if(History.Owned.Count==0&&History.ServiceOwned.Count==0||Record() is not Manifest record||!ClashUp())return;
         using var api=new Api(Yaml(Config(record.Root)));
         var groups=await api.Groups();
+        if(includePlatforms){
+            var main=Plan.Selector(Yaml(Config(record.Root)));
+            foreach(var platform in Platform.Catalog){
+                var service=groups[platform.Group];
+                if(History.ServiceOwned.TryGetValue(platform.Name,out string? owned)&&service.Text("now")==owned&&
+                    service.Text("type")=="Selector"&&service.Strings("all").FirstOrDefault()==main)
+                    await api.Choose(platform.Group,main);
+                History.ServiceOwned.Remove(platform.Name);
+            }
+            serviceCache.Clear();
+        }
         foreach(var (r,n) in History.Owned.ToArray()){
             if(groups[r].Text("fixed")==n&&groups[r].Text("type")=="URLTest")await api.Choose(r,null);
             History.Owned.Remove(r);

@@ -131,6 +131,8 @@ internal sealed class Plan
 {
     public const string TestUrl="https://www.gstatic.com/generate_204";
     public static readonly string[][] Regions=JsonSerializer.Deserialize<string[][]>(File.ReadAllBytes(Path.Combine(AppContext.BaseDirectory,"regions.json")))!;
+    static readonly Dictionary<string,string> flags=Regions.ToDictionary(r=>r[1],r=>r[0]=="TW"?"CN":r[0]);
+    public static string FlagCode(string area)=>flags.GetValueOrDefault(area,"");
     static readonly Dictionary<string,string> Aliases=new(StringComparer.OrdinalIgnoreCase);
     static readonly Regex Names;
     static Plan()
@@ -168,6 +170,7 @@ internal sealed class Plan
     public readonly List<string> Skipped=new();
     public readonly JsonObject Providers=new(),Inline=new();
     public readonly JsonArray Additions=new();
+    public readonly Routing Routes=new();
     public string Active="",Script="";
     public bool Valid;
     static string Pattern(IEnumerable<string> names)=>"^(?:"+string.Join('|',names.Select(n=>Regex.Replace(n,@"[\\.^$*+?{}\[\]()|]",m=>"\\"+m.Value)))+")$";
@@ -235,6 +238,7 @@ internal sealed class Plan
         foreach(var region in Regions.Select(r=>r[1]).Append("其他").Distinct())
             if(buckets.TryGetValue(region,out var list))Members[Prefix+region]=list.ToArray();
         if(Members.Count>0){
+            Routes=new(settings,Providers);
             var allNodes=Nodes.Keys.ToArray();
             Members[All]=allNodes;Members[Fast]=allNodes;Members[Manual]=allNodes;
             Additions.Add(new JsonObject{["name"]=Menu,["type"]="select",["proxies"]=ArrayOf(Members.Keys)});
@@ -263,11 +267,12 @@ internal sealed class Plan
           return config;
         }
         """;
+        if(Routes.Any)Script=Script.Insert(Script.LastIndexOf("  return config;",StringComparison.Ordinal),Routes.Injection());
     }
     public static bool ManagedKey(string k)=>Regex.IsMatch(k,"^VQ[24]-[0-9a-f]{16}$");
     public static string Selector(JsonObject cfg)
     {
-        var list=cfg.List("proxy-groups").Where(g=>g.Text("type")=="select"&&g.Text("name")!=Menu&&g.Text("name")!=Manual).ToArray();
+        var list=cfg.List("proxy-groups").Where(g=>g.Text("type")=="select"&&g.Text("name")!=Menu&&g.Text("name")!=Manual&&!Routing.Reserved.Contains(g.Text("name"))).ToArray();
         var target=cfg.Strings("rules").FirstOrDefault(r=>Regex.IsMatch(r,@"^\s*(MATCH|FINAL)\s*,",RegexOptions.IgnoreCase))?.Split(',')[1].Trim();
         Ensure(list.Length>0,"订阅缺少 select 主策略组。");
         return (list.FirstOrDefault(g=>g.Text("name")==target)??list.First()).Text("name");
@@ -277,11 +282,13 @@ internal sealed class Plan
         var c=cfg.DeepClone().AsObject();var main=Selector(c);var groups=c.List("proxy-groups");
         var remove=groups.FirstOrDefault(g=>g.Text("name")==Menu).Strings("proxies").Where(n=>n.StartsWith(Prefix)).ToHashSet();
         var pp=c["proxy-providers"] as JsonObject??new();
+        Routes.Merge(c,main,pp,remove.Count>0);
         foreach(var k in pp.Select(k=>k.Key).Where(ManagedKey).ToList())pp.Remove(k);
         foreach(var g in groups.ToArray())
         {
             var n=g.Text("name");
             if(n==Menu||remove.Contains(n)){groups.Remove(g);continue;}
+            if(Routing.Reserved.Contains(n))continue;
             Ensure(!Members.ContainsKey(n),"存在同名地区组，已停止写入。");
             if(g.Text("type")!="select")continue;
             if(g!["proxies"]!=null||n==main)g["proxies"]=ArrayOf(g.Strings("proxies").Where(x=>x!=Menu).Concat(n==main&&Members.Count>0?[Menu]:Array.Empty<string>()));
@@ -293,6 +300,7 @@ internal sealed class Plan
         return c;
     }
     public bool Matches(JsonObject groups,JsonObject providers)=>
+        Routes.Matches(groups,Nodes)&&
         groups[Menu].Strings("all").SequenceEqual(Members.Keys)&&providers.Select(p=>p.Key).Where(ManagedKey).ToHashSet().SetEquals(Providers.Select(p=>p.Key))&&
         Members.All(m=>groups[m.Key].Strings("all").ToHashSet().SetEquals(m.Value));
 }

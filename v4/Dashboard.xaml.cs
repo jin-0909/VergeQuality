@@ -6,14 +6,15 @@ namespace VergeQuality4;
 internal sealed partial class Dashboard:Window
 {
     readonly App app;
+    readonly RegionList regions=new();
     int index;
     string selected="";
     bool only=true;
     TextBlock? down,up,total;
     StackPanel? connections;
     public bool VisibleNow=>AppWindow.IsVisible;
-    public bool Detail=>index==1;
-    public bool OnlyProxy=>!Detail||only;
+    public bool Detail=>index==1||index==6&&processes;
+    public bool OnlyProxy=>index==6&&processes?false:!Detail||only;
     public FrameworkElement Surface=>Shell;
     internal async Task CheckNarrow(){
         var dpi=Native.Dpi(this);
@@ -46,7 +47,7 @@ internal sealed partial class Dashboard:Window
         AppWindow.Closing+=(_,e)=>{if(!app.Quitting){e.Cancel=true;ForgetReport();AppWindow.Hide();app.ResetMeter();}};
     }
     public void Open(int page){
-        var item=page==5?Nav.FooterMenuItems[0]:Nav.MenuItems[page];
+        var item=page==5?Nav.FooterMenuItems[0]:Nav.MenuItems.OfType<NavigationViewItem>().First(x=>x.Tag.ToString()==page.ToString());
         if(Nav.SelectedItem==item)Paint();else Nav.SelectedItem=item;
         if(app.State.Warning!="")Scroll.ChangeView(null,0,null);
         Native.Show(this);app.Sample();
@@ -68,7 +69,7 @@ internal sealed partial class Dashboard:Window
         Working.IsActive=app.Busy;ToolTipService.SetToolTip(Bottom,Bottom.Text);
     }
     public void Paint(){
-        Body.Children.Clear();connections=null;down=up=total=null;Status();
+        Body.Children.Clear();connections=activeApps=null;down=up=total=null;Status();
         var v=app.State;var p=v.Plan;
         if(v.Warning!=""){
             Card(Row(H("检测到外部设置变化"),Glyph("\uE7BA")),Txt(v.Warning,14,true,false,true),
@@ -82,7 +83,7 @@ internal sealed partial class Dashboard:Window
         if(index==0){
             if(!v.Ready||v.Region=="")Card(Row(Note(v.Status),Btn("查看设置",()=>Open(5))));
             var desc=CountryName(v.Region);
-            Card(Row(Stack(Txt(desc==""?ModeName(v.Mode):desc+"   ·   "+ModeName(v.Mode),19,true),
+            Card(Row(Stack(Illustrated(Flag(v.Region),Txt(desc==""?ModeName(v.Mode):desc+"   ·   "+ModeName(v.Mode),19,true)),
                 Txt(v.Node==""?"等待线路数据":v.Node,14,false,true,true)),Btn("切换地区",()=>Open(2),true)),
                 Columns(Stack(Note("订阅来源"),Txt($"{p?.Sources.Count??0}",22,true)),Stack(Note("可选线路"),Txt($"{p?.Nodes.Count??0}",22,true)),
                     Stack(Note("覆盖地区"),Txt($"{p?.AreaCount??0}",22,true)),Stack(Note("本组可用"),Txt($"{v.Live} / {v.Total}",22,true))));
@@ -109,26 +110,16 @@ internal sealed partial class Dashboard:Window
             Meter();var sw=new ToggleSwitch{Header="连接范围",OnContent="仅代理",OffContent="全部",IsOn=only};
             sw.Toggled+=(_,_)=>{only=sw.IsOn;Traffic(app.Last);app.Sample();};
             connections=Stack();
-            Card(Row(selected==""?H("按应用统计"):Btn("←   "+selected,()=>{selected="";Paint();}),sw),
-                 Note("点击应用查看域名和连接类型。浏览器连接可能由多个标签页共享。仅统计当前活动连接，不保存访问记录。"),connections);
+            UIElement sub=selected==""?Note("点应用查看当前连接。"):Row(Note("仅显示活动连接。"),Btn("设置分流",()=>EditProcess(selected)));
+            Card(Row(selected==""?H("按应用统计"):Btn("←   "+selected,()=>{selected="";Paint();}),sw),sub,connections);
         }else if(index==2){
-            var search=new TextBox{PlaceholderText="搜索国家或地区"};
-            var list=Stack();
-            if(!v.Ready||v.Mode!="rule")Card(Note("选择地区需要启用综合优选和 Clash 规则模式。"));
-            Body.Children.Add(search);Card(list);
-            void Draw(){
-                list.Children.Clear();
-                foreach(var region in SortedRegions(v,search.Text)){
-                    var b=Entry(CountryName(region),RegionDetail(v,region),()=>{if(region==Manual)Picker();else app.Run("region",region);},v.Region==region?"\uE73E":"\uE76C");
-                    b.IsEnabled=v.Ready&&v.Mode=="rule";list.Children.Add(b);
-                }
-                if(list.Children.Count==0)list.Children.Add(Note("暂无匹配的地区。"));
-            }
-            search.TextChanged+=(_,_)=>Draw();Draw();
+            Card(regions.Build(app,false,region=>{if(region==Manual)Picker();else app.Run("region",region);}));
         }else if(index==3){
             Scores(v);
         }else if(index==4){
             SubscriptionPage(v);
+        }else if(index==6){
+            RoutesPage(v);
         }else{
             var o=app.Options;
             var manage=Btn(v.Custom?"确认接管脚本":o.Disabled?"重新启用":"检查并同步",()=>Install(v),true);
@@ -137,8 +128,12 @@ internal sealed partial class Dashboard:Window
             manage.IsEnabled=!v.Old&&!app.Busy;
             var files=Btn("查看备份",()=>{if(Directory.Exists(Home))Process.Start(new ProcessStartInfo(Home){UseShellExecute=true});});
             files.IsEnabled=Directory.Exists(Home);
+            var project=new Uri("https://github.com/jin-0909/VergeQuality");
+            Card(Row(Stack(H("Verge 优选   4.3.0"),
+                new HyperlinkButton{Content=project.AbsoluteUri,NavigateUri=project,Padding=new Thickness(0)}),
+                new HyperlinkButton{Content="☆  欢迎点个 Star",NavigateUri=project}));
             Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause),Line(restore,files),
-                Note("暂停或正常退出时仅解除助手固定的节点。还原会移除优选分组，恢复安装前脚本并停用自动部署。"));
+                Note("暂停保留分组和规则。还原脚本会移除优选及应用分流。"));
             DiagnosticsCard();
             Preferences(v,o);
             var install=Btn("选择目录",()=>Folder(false));var config=Btn("选择目录",()=>Folder(true));
@@ -147,10 +142,10 @@ internal sealed partial class Dashboard:Window
                 Note("已接管脚本时，请先还原再更换配置目录。"));
             var start=new ComboBox{ItemsSource=new[]{"手动运行","登录后启动","跟随 Clash"},SelectedIndex=Options.Startup(),Width=165};
             start.SelectionChanged+=(_,_)=>{if(!Program.Preview)try{Options.Startup(start.SelectedIndex);Bottom.Text="已保存启动方式";}catch{Bottom.Text="无法写入启动项。";}};
-            Card(Row(H("启动方式"),start),Note("登录后启动会收进托盘。跟随 Clash 会在登录后待机，检测到 Clash 启动时开始工作。关闭窗口后仍在托盘运行。"));
+            Card(Row(H("启动方式"),start),Note("跟随 Clash：登录后在托盘等待 Clash 启动。"));
             Card(H("隐私和流量"),Note("IPQuery 通过代理检测出口。健康检查访问 gstatic，短时测速访问 Cloudflare 和 1.1.1.1。应用和域名统计仅在内存中处理。"),
                 Btn(o.Private?"显示出口 IP":"隐藏出口 IP",app.Mask));
-            Card(Row(H("Verge 优选   4.2.2"),Line(Btn("卸载",Remove),Btn("退出助手",app.Quit))),Note("适配 Clash Verge Rev 2.6.0。非 Clash Verge 官方应用。"));
+            Card(Row(H("关于"),Line(Btn("卸载",Remove),Btn("退出助手",app.Quit))),Note("适配 Clash Verge Rev 2.6.0。非官方应用。"));
         }
         Traffic(app.Last);
     }
@@ -159,6 +154,7 @@ internal sealed partial class Dashboard:Window
         Card(Columns(Stack(Note("↓  代理下载"),down),Stack(Note("↑  代理上传"),up),Stack(Note("代理连接"),total)));
     }
     public void Traffic(Snapshot snapshot){
+        UpdateActiveApps(snapshot);
         if(down!=null){down.Text=MonitorData.Rate(snapshot.D);up!.Text=MonitorData.Rate(snapshot.U);total!.Text=snapshot.Count+" 条";}
         if(connections==null)return;
         RenderRows(connections,snapshot,selected,only,key=>{selected=key;Paint();});

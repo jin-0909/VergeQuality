@@ -25,7 +25,7 @@ internal sealed partial class Engine
         var primary=live.Where(s=>!plan.Backup(s.Node)&&!History.Cooldown.ContainsKey(s.Node)).ToList();
         var preferred=primary.Count==0?live:primary;
         var candidates=v.Candidates=History.Shortlist(preferred,v.Node);
-        bool protect=Settings.ChatGuard&&(!TestMode||TestChat!=null);
+        bool protect=Settings.ChatGuard&&v.Services.GetValueOrDefault("ChatGPT") is not {Active:true,Node.Length:>0}&&(!TestMode||TestChat!=null);
         async Task<bool> BusyChat()=>TestActive?.Invoke()??Chat.InUse(await api.Call("/connections"),region);
         async Task<bool> Check(string name){
             ct.ThrowIfCancellationRequested();

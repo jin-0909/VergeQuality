@@ -10,7 +10,7 @@ internal enum EventKind
     读取配置,连接内核,解析订阅,检查脚本,校验配置,写入配置,撤回配置,配置回滚,核对状态,
     综合选线,测速,候选复测失败,自动固定,故障转移,验证回退,交还内核,保护暂缓,服务检查,
     查询出口,配置冲突,等待内核,订阅保护,监视设置,无健康线路,备选耗尽,原线路恢复,
-    测速额度用尽,下载未完成,UDP无回包,选择待机,线路冷却,操作开始,网络不可用
+    测速额度用尽,下载未完成,UDP无回包,选择待机,线路冷却,操作开始,网络不可用,专线测试,专线切换,专线设置
 }
 
 internal enum Fault
@@ -73,6 +73,7 @@ internal sealed class Journal
     internal bool Incomplete {get;private set;}
     internal Func<long> Clock=()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     internal static EventKind Action(string action)=>action switch{
+        "route-on" or "route-off" or "route-auto" or "route-process"=>EventKind.专线设置,"route-test"=>EventKind.专线测试,"route-pick"=>EventKind.专线切换,
         "refresh"=>EventKind.手动刷新,"watch"=>EventKind.监视设置,"policy"=>EventKind.偏好设置,
         "pause"=>EventKind.暂停或恢复,"proxy"=>EventKind.系统代理,"tun"=>EventKind.TUN,"mode"=>EventKind.模式,
         "budget"=>EventKind.测速额度,"guard"=>EventKind.防误触,"revert"=>EventKind.恢复设置,

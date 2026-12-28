@@ -140,7 +140,10 @@ internal sealed class MonitorData
             var app=m.Text("process");if(app=="")app=Path.GetFileName(m.Text("processPath"));
             if(app=="")app=sockets!.Find(m);
             var host=m.Text("host");if(host=="")host=m.Text("sniffHost");if(host=="")host=m.Text("destinationIP");
-            rows.Add(new(app==""?"未识别应用":app,host,m.Text("network").ToUpperInvariant(),chain.FirstOrDefault()??"未知",down,up,dd,du,proxy));
+            string exit=chain.FirstOrDefault()??"未知";
+            var custom=chain.FirstOrDefault(Routing.Reserved.Contains);
+            if(custom!=null)exit=custom["VQ4 · ".Length..]+" · "+exit;
+            rows.Add(new(app==""?"未识别应用":app,host,m.Text("network").ToUpperInvariant(),exit,down,up,dd,du,proxy));
         }
         foreach(var id in last.Keys.Where(k=>!keys.Contains(k)).ToArray())last.Remove(id);
         return new(rows,count,d,u);

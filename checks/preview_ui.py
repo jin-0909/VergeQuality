@@ -5,8 +5,16 @@ from PIL import Image
 
 project = pathlib.Path(__file__).resolve().parents[1] / "v4"
 output = project / "bin/Release/net10.0-windows10.0.26100.0/win-x64"
+import json
+flags = {r[0] for r in json.loads((project/"regions.json").read_text("utf-8"))} - {"TW"}
+platforms = set("chatgpt gemini grok perplexity github gitlab youtube netflix spotify tiktok discord telegram reddit x grok-light github-light tiktok-light x-light".split())
+for folder, keys, size in (("Flags",flags,(96,72)),("Platforms",platforms,(96,96))):
+    for key in keys:
+        img = Image.open(output/"Artwork"/folder/(key+".png"))
+        assert img.size == size and img.getbbox(), key
+    print(folder,len(keys))
 subprocess.run([str(output/"VergeQuality4.exe"),"--preview"],check=True,timeout=18)
-for key in ("quick","hover","connections","settings","overview","regions","scores","guard","narrow","subscriptions","feeds","diagnostics"):
+for key in ("quick","hover","connections","settings","overview","regions","scores","guard","narrow","subscriptions","feeds","diagnostics","platforms","processes","routes","nodes","tests"):
     im = Image.open(output/(key+'.png')).convert('RGBA')
     bg = Image.new('RGBA',im.size,(242,245,248,255))
     bg.alpha_composite(im)

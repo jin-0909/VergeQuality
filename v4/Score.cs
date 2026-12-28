@@ -19,8 +19,10 @@ internal sealed class History
     public Dictionary<string,Sample> Tests{get;set;}=new();
     public Dictionary<string,long> Rounds{get;set;}=new();
     public Dictionary<string,string> Owned{get;set;}=new();
+    public Dictionary<string,string> ServiceOwned{get;set;}=new();
     public string Day{get;set;}="";
     public int Used{get;set;}
+    public int ServiceUsed{get;set;}
     public string Month{get;set;}="";
     public long Downloaded{get;set;}
     public List<ChangeLog> Changes{get;set;}=[];
@@ -37,7 +39,7 @@ internal sealed class History
     public void Store()=>Save("scores.json",this);
     public void Calendar(){
         string today=DateTime.Today.ToString("yyyy-MM-dd");
-        if(Day!=today){Day=today;Used=0;}
+        if(Day!=today){Day=today;Used=ServiceUsed=0;}
         if(Month!=today[..7]){Month=today[..7];Downloaded=0;}
     }
     public void Clean(Plan plan)

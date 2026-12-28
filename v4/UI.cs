@@ -33,6 +33,39 @@ internal static class UI
         var b=Btn(Row(Stack(Txt(title,14,true),Txt(detail,12,false,true)),Glyph(glyph,12)),action,false,true);
         b.HorizontalAlignment=HorizontalAlignment.Stretch;b.HorizontalContentAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(10,8,10,8);return b;
     }
+    static readonly Dictionary<string,BitmapImage> artwork=new();
+    static BitmapImage Picture(string file){
+        if(!artwork.TryGetValue(file,out var image))
+            artwork[file]=image=new BitmapImage(new Uri(Path.Combine(AppContext.BaseDirectory,"Artwork",file+".png")));
+        return image;
+    }
+    public static FrameworkElement Flag(string key){
+        var code=Plan.FlagCode(CountryName(key));
+        if(code=="")return new Grid{Width=26,Children={Glyph(key switch{All=>"\uE9D9",Fast=>"\uE945",Manual=>"\uE8FB",_=>"\uE774"},17)}};
+        return new Border{Width=26,Height=20,CornerRadius=new CornerRadius(3),BorderThickness=new Thickness(1),
+            BorderBrush=(Brush)Application.Current.Resources["CardStrokeColorDefaultBrush"],
+            Child=new Image{Width=24,Height=18,Source=Picture("Flags/"+code)}};
+    }
+    public static Image Logo(Platform site,int size=24){
+        string key=site.Name.Split(' ')[0].ToLowerInvariant();
+        var image=new Image{Height=size,Width=size};
+        void Update()=>image.Source=Picture("Platforms/"+key+
+            (image.ActualTheme==ElementTheme.Dark&&key is "grok" or "github" or "tiktok" or "x"?"-light":""));
+        Update();image.ActualThemeChanged+=(_,_)=>Update();
+        return image;
+    }
+    public static Grid Illustrated(FrameworkElement icon,FrameworkElement content){
+        var grid=new Grid{ColumnSpacing=12};
+        grid.ColumnDefinitions.Add(new(){Width=GridLength.Auto});grid.ColumnDefinitions.Add(new());
+        grid.Children.Add(icon);Grid.SetColumn(content,1);grid.Children.Add(content);
+        return grid;
+    }
+    public static Button Disclosure(FrameworkElement icon,FrameworkElement label,bool expanded,Action click){
+        var b=Btn(Illustrated(icon,Row(label,Glyph(expanded?"\uE70E":"\uE70D",11))),click,false,true);
+        b.HorizontalAlignment=b.HorizontalContentAlignment=HorizontalAlignment.Stretch;
+        b.Padding=new Thickness(7,7,9,7);
+        return b;
+    }
     public static string ModeName(string key)=>key switch{"rule"=>"规则模式","global"=>"全局模式","direct"=>"直连模式",_=>"代理模式"};
     public static string CountryName(string region)=>region.StartsWith(Prefix)?region[Prefix.Length..]:region;
     public static string PlainIp(View v)=>v.Info.Text("ip");
@@ -56,7 +89,7 @@ internal static class UI
     public static string RegionDetail(View v,string region)
     {
         var nodes=v.Plan!.Members[region];var live=nodes.Where(v.Health.ContainsKey).Select(x=>v.Health[x].Delay).ToArray();
-        return $"{nodes.Length} 条线路   ·   "+(live.Length>0?$"{live.Length} 条可用   ·   最低 {live.Min():F0} ms":"等待测速");
+        return live.Length>0?$"{live.Length}/{nodes.Length} 可用   ·   {live.Min():F0} ms":$"{nodes.Length} 条   ·   待测速";
     }
     static readonly Dictionary<string,BitmapImage?> icons=new(StringComparer.OrdinalIgnoreCase);
     static async void LoadIcon(string app,Grid target)
@@ -85,7 +118,7 @@ internal static class UI
         int i=0;
         foreach(var group in sorted){
             string detail=$"{group.Count()} 条    ↓ {MonitorData.Rate(group.Sum(x=>x.D))}    ↑ {MonitorData.Rate(group.Sum(x=>x.U))}";
-            string route=string.Join(" / ",group.Select(f=>f.Network).Distinct())+"  ·  "+group.First().Exit;
+            string route=string.Join(" / ",group.Select(f=>f.Network).Distinct())+"  ·  "+string.Join(" / ",group.Select(f=>f.Exit).Distinct());
             int proxied=app==""&&!onlyProxy?group.Count(f=>f.IsProxy):0;
             string marker=proxied==0?"":proxied==group.Count()?"代理":"含代理";
             // A cached row must also follow route changes when its name and rank stay the same.

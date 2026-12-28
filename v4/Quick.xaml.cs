@@ -53,7 +53,8 @@ internal sealed partial class Quick : Window
     }
     public void Paint(){
         Backdrop();
-        if(section=="feeds")Navigate("feeds");
+        if(section is "feeds" or "platforms")Navigate(section);
+        if(section=="regions"&&!app.Busy)Navigate(section);
         var v=app.State;bool can=v.Ready&&!app.Busy;
         var loc=Location(v);Place.Text=loc!=""?loc:v.Region!=""?CountryName(v.Region):v.Online?ModeName(v.Mode):"等待连接";
         Node.Text=v.Node!=""?v.Node:v.Status;ToolTipService.SetToolTip(Node,Node.Text);
@@ -100,27 +101,32 @@ internal sealed partial class Quick : Window
         for(int i=0;i<30;i++)Traffic(new([],0,0,i==18?1048576:0));
         if(!VisualStateManager.GoToState(Proxy,"PointerOver",false))throw new Exception("PointerOver");
     }
+    readonly RegionList regions=new();
     void Navigate(string key){
         section=key;Front.Visibility=key==""?Visibility.Visible:Visibility.Collapsed;
         Sub.Visibility=key==""?Visibility.Collapsed:Visibility.Visible;
         Filter.Visibility=key=="apps"?Visibility.Visible:Visibility.Collapsed;
         Body.Children.Clear();selected="";Scroller.ChangeView(null,0,null);
         if(key=="regions"){
-            SubTitle.Text="国家和地区";var search=new TextBox{PlaceholderText="搜索国家或地区"};Body.Children.Add(search);
-            var result=Stack();Body.Children.Add(result);
-            void Fill(){
-                result.Children.Clear();
-                foreach(var r in SortedRegions(app.State,search.Text)){
-                    var b=Entry(CountryName(r),RegionDetail(app.State,r),()=>{if(r==Manual){app.Picker();return;}Navigate("");app.Run("region",r);},app.State.Region==r?"\uE73E":"\uE76C");
-                    result.Children.Add(b);
-                }
-            }
-            search.TextChanged+=(_,_)=>Fill();Fill();
+            SubTitle.Text="国家和地区";
+            Body.Children.Add(regions.Build(app,true,r=>{if(r==Manual){app.Picker();return;}Navigate("");app.Run("region",r);}));
         }else if(key=="modes"){
             SubTitle.Text="代理模式";
             foreach(var (mode,detail) in new[]{("rule","根据订阅规则分流"),("global","使用全局策略组"),("direct","全部使用直连")})
                 Body.Children.Add(Entry(ModeName(mode),detail,()=>{Navigate("");app.Run("mode",mode);},mode==app.State.Mode?"\uE73E":"\uE76C"));
             Body.Children.Add(Txt("模式切换作用于运行中的内核。重载配置后以 Clash 设置为准。",12,false,true,true));
+        }else if(key=="platforms"){
+            SubTitle.Text="应用自定义";
+            Body.Children.Add(Btn("管理平台和进程",()=>app.Open(6),true));
+            Body.Children.Add(Txt($"已设置 {app.Options.Processes.Count} 个进程 · 今日检测 {app.State.ServiceUsed} 次",13,false,true,true));
+            if(app.Options.Platforms.Count==0)Body.Children.Add(Txt("暂未开启平台优选。",13,false,true));
+            foreach(var platform in Platform.Catalog.Where(p=>app.Options.Platforms.Contains(p.Name))){
+                var state=app.State.Services.GetValueOrDefault(platform.Name);
+                var detail=state==null?"等待同步":!state.Active?"等待规则模式":state.Node==""?"暂随主策略":state.Node;
+                var entry=Illustrated(Logo(platform),Stack(Row(Txt(platform.Name,14,true),Txt(state?.Manual==true?"已固定":state?.Connected==true?"使用中":"",12,false,true)),
+                    Txt(detail,13,false,true,true)));
+                entry.Margin=new Thickness(0,10,0,0);Body.Children.Add(entry);
+            }
         }else if(key=="feeds"){
             SubTitle.Text="订阅管理";
             Body.Children.Add(Txt("开关仅控制是否参与优选。暂停时在恢复后应用。",12,false,true,true));
@@ -136,6 +142,7 @@ internal sealed partial class Quick : Window
     void OnKey(object sender,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e){if(e.Key==Windows.System.VirtualKey.Escape)HidePanel();}
     void OpenMain(object s,RoutedEventArgs e)=>app.Open(0);
     void Subscriptions(object s,RoutedEventArgs e)=>Navigate("feeds");
+    void CustomApps(object s,RoutedEventArgs e)=>Navigate("platforms");
     void Settings(object s,RoutedEventArgs e)=>app.Open(5);
     void Countries(object s,RoutedEventArgs e){if(app.State.Mode=="rule")Navigate("regions");else Navigate("modes");}
     void Modes(object s,RoutedEventArgs e)=>Navigate("modes");

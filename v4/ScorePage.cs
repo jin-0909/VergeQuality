@@ -21,15 +21,15 @@ internal sealed partial class Dashboard
     static string Usage(View v,Options o)=>$"今日共享额度已用 {v.Used} / {o.Budget} MiB   ·   本月实际下载 {v.Downloaded/1048576d:F2} MiB";
     void Preferences(View v,Options o){
         Card(Row(H("ChatGPT 连接保护"),Toggle(o.ChatGuard,on=>app.SavePolicy(x=>x.ChatGuard=on))),
-            Note("使用本组的会话进行中暂缓常规换线。切换到新候选前，独立检查 chatgpt.com/robots.txt，不发送账号或对话。失败时保留原线路。仅适用于助手自动选线。"));
+            Note("ChatGPT 跟随主线路时，使用中暂缓换线。独立选线请到「应用自定义」。"));
         Card(Row(H("订阅提醒"),Toggle(o.Notify,on=>app.SavePolicy(x=>x.Notify=on))),
             Note("到期前 14 天、余量偏低或更新异常时提醒。用量来自 Clash 缓存，实际以服务商为准。"),
             Row(H("快捷面板透明效果"),Toggle(o.PanelBlur,on=>app.SavePolicy(x=>x.PanelBlur=on))),
-            Note("默认使用实色菜单背景，避免部分显卡上的斜线。开启后使用系统亚克力效果。"));
+            Note("开启后使用系统亚克力效果。出现斜线时请关闭。"));
         var guard=new ToggleSwitch{IsOn=o.Guard,OnContent="开启",OffContent="关闭",MinWidth=88};
         guard.Toggled+=(_,_)=>app.Run("guard",guard.IsOn?"on":"off");
         Card(Row(H("Clash 防误触提醒"),guard),
-            Note("管理期间检查系统代理、TUN、模式和规则主策略（含地区）。外部变化稳定后发出托盘提醒，可接受或恢复。不会锁定 Clash 按钮，也不会撤销手动固定。"));
+            Note("检测到外部修改时，可接受或恢复原设置。"));
         var field=new TextBox{Width=92,Text=budgetDraft==""?o.Budget.ToString():budgetDraft,MaxLength=4};
         field.TextChanged+=(_,_)=>budgetDraft=field.Text;
         var save=Btn("保存",()=>{
@@ -38,7 +38,7 @@ internal sealed partial class Dashboard
             budgetDraft="";app.Run("budget",n.ToString());
         },true);
         Card(H("每日下载测速上限"),Line(field,Note("MiB"),save,Btn("仅测延迟",()=>field.Text="0")),
-            Note(Usage(v,o)),Note("所有订阅共享，范围 0–1024 MiB。设为 0 并保存后停止下载和 UDP 采样，交还内核低延迟优选。每次预扣 1 MiB，失败也占额度。实际下载仅统计测速样本，倍率、协议开销和健康检查另计。"));
+            Note(Usage(v,o)),Note("共享额度 0–1024 MiB。填 0 关闭下载和 UDP 采样，平台检测另计。"));
     }
     static ComboBox Filter(string[] values,int index,string label){
         var box=new ComboBox{ItemsSource=values,SelectedIndex=index,HorizontalAlignment=HorizontalAlignment.Stretch,
@@ -74,7 +74,7 @@ internal sealed partial class Dashboard
         var back=new Button{Content="上一页"};
         var more=new Button{Content="下一页"};
         var pager=Row(caption,Line(back,more));
-        var hint=Note("分项上限：延迟 30、稳定性 25、下载 30、UDP 15。UDP 不可测按 50% 丢包处理；未评分线路不参与综合排名。");
+        var hint=Note("延迟 30 · 稳定 25 · 下载 30 · UDP 15（未知按 50% 丢包）");
         Card(Columns(filters,from,order),search,hint,pager,items);
         void Draw(){
             items.Children.Clear();

@@ -14,7 +14,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>VergeQuality4</RootNamespace>
-    <Version>4.2.2</Version>
+    <Version>4.3.0</Version>
     <PublishReadyToRun>false</PublishReadyToRun>
     <DebugType>none</DebugType>
     <EnableMsixTooling>false</EnableMsixTooling>
@@ -27,5 +27,6 @@
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.26100.9457" />
     <PackageReference Include="YamlDotNet" Version="18.1.2" />
     <Content Include="regions.json;app.ico;dark.ico;light.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="Artwork\**\*.png" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

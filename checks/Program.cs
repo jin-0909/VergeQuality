@@ -1,6 +1,9 @@
 using VergeQuality4;
+using System.Net.Sockets;
+using System.Net;
 using static VergeQuality4.Data;
 Console.OutputEncoding=Encoding.UTF8;
+Ensure(Plan.FlagCode("台湾")=="CN"&&Plan.FlagCode("日本")=="JP"&&Plan.FlagCode("其他")=="","region flag mapping");
 var exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Clash Verge","verge-mihomo.exe");
 if(!args.Contains("--isolated")){
 var real=Yaml(Path.Combine(DefaultRoot,"clash-verge.yaml"));
@@ -33,7 +36,8 @@ if(args.Contains("--inspect-switches")){
 }
 using(var api=new Api(real)){
     var rt=await api.Call("/configs");var groups=await api.Groups();var providers=await api.Providers();
-    var plan=new Plan(DefaultRoot);
+    var plan=new Plan(DefaultRoot,args.Contains("--routes")?new Options{
+        Platforms=Platform.Catalog.Select(s=>s.Name).ToHashSet(),Processes=new(){{"example-direct.exe",false},{"example-proxy.exe",true}}}:new());
     Console.WriteLine($"READ ONLY: live groups {groups.Count}, {plan.Sources.Count} sources / {plan.Nodes.Count} nodes / {plan.AreaCount} regions, health {History.Health(providers,groups).Count}");
     Ensure(plan.Members[All].Length==plan.Nodes.Count,"incomplete full pool");
     var b=File.ReadAllBytes(Engine.Script(DefaultRoot));if(Encoding.UTF8.GetString(b).Contains("VergeQuality 2"))Console.WriteLine("3.0 backup: "+Engine.LegacyOriginal(DefaultRoot,b).Length);
@@ -64,6 +68,7 @@ var tmp=Directory.CreateTempSubdirectory("vq4-test-").FullName;Home=Path.Combine
 Engine.TestCore=exe;Engine.TestMode=true;
 Directory.CreateDirectory(Path.Combine(root,"profiles"));
 var doc=new JsonObject{["mode"]="rule",["log-level"]="warning",["external-controller-pipe"]=@"\\.\pipe\verge-mihomo-test-"+Guid.NewGuid().ToString("N"),
+    ["mixed-port"]=Speed.Free(false),["allow-lan"]=false,["find-process-mode"]="strict",
     ["rules"]=ArrayOf(["MATCH,出口"]),["proxy-groups"]=new JsonArray(new JsonObject{["name"]="出口",["type"]="select",["proxies"]=ArrayOf(["REJECT","DIRECT"])})};
 void Populate(int count){
     var items=new JsonArray(new JsonObject{["type"]="script",["uid"]="Script",["file"]="Script.js"});
@@ -89,6 +94,7 @@ try{
     await Test();var api=e.Pipe!;
     await Upgrade(api,e,doc,root,orig);
     await Feeds(e,api,root);
+    await CheckRoutes(e,api,root,doc);
     Populate(3);await Test();
     var full=await Test("region",All);
     var plan=full.Plan!;
@@ -155,6 +161,134 @@ try{
     Ensure(History.Winner(ranks,"A")=="B","rank failed");
     Console.WriteLine("PASS: deployment, add/delete/empty, switch, scoring, profiles, release, manual pin, mode changes, uninstall, custom and edited JS");
 }finally{Speed.Stop(core);Directory.Delete(tmp,true);}
+
+static async Task CheckRoutes(Engine e,Api api,string root,JsonObject doc){
+    var o=e.Settings;
+    o.Processes=new(){{"Example Direct.exe",false},{"proxy.exe",true}};
+    o.Platforms=Platform.Catalog.Select(s=>s.Name).ToHashSet();
+    var p=new Plan(root,o);
+    var keys=p.Nodes.Keys.ToArray();string a=keys[0],b=keys[1];
+    var raw=doc.DeepClone().AsObject();
+    raw["rules"]=ArrayOf(["DOMAIN,internal.invalid,REJECT","DOMAIN,example.test,DIRECT","MATCH,出口"]);
+    var merged=p.Merge(raw,doc,true);
+    Ensure(merged.Strings("rules")[0].Contains("REJECT")&&merged.Strings("rules")[1].StartsWith("PROCESS-NAME,")&&
+        merged.Strings("rules")[3].Contains("chatgpt.com"),"rule priority");
+    Ensure(p.Merge(merged,doc).Strings("rules").SequenceEqual(merged.Strings("rules"))&&
+        new Plan().Merge(merged,doc).Strings("rules").SequenceEqual(raw.Strings("rules")),"rule cleanup");
+    Ensure(!Routing.ValidProcess("test,DIRECT.exe")&&!Routing.ValidProcess("x\n.exe")&&Routing.ValidProcess("测试 App.exe"),"process rule validation");
+    Ensure(Platform.Catalog.All(x=>x.Matches(x.Host)&&!x.Matches("not"+x.Domains[0])),"platform boundary");
+    var bad=merged.DeepClone().AsObject();bad.List("rules").RemoveAt(3);
+    bool rejected=false;
+    try{new Plan().Merge(bad,doc);}catch(Notice){rejected=true;}
+    Ensure(rejected,"edited service rules removed");
+    if(Environment.GetEnvironmentVariable("VQ_JS_CHECK")=="1"){
+        var runner=new ProcessStartInfo("node","-"){RedirectStandardInput=true,UseShellExecute=false,StandardInputEncoding=new UTF8Encoding(false)};
+        using var proc=Process.Start(runner)!;
+        await proc.StandardInput.WriteAsync(p.Script+"\nconst c=main("+raw.ToJsonString()+");if(JSON.stringify(c.rules)!==JSON.stringify("+merged["rules"]!.ToJsonString()+")||c['proxy-groups'].length!=="+merged.List("proxy-groups").Count+")process.exit(1);");
+        proc.StandardInput.Close();await proc.WaitForExitAsync();Ensure(proc.ExitCode==0,"JS rules mismatch");
+    }
+    var before=await api.Groups();var prior=before["出口"].Text("now");
+    e.HasNetwork=()=>true;e.TestActive=()=>false;
+    e.ServiceTest=(platform,n)=>Task.FromResult(new ChatResult(n,n==a&&platform.Name=="ChatGPT"?403:200,n==b?250:100));
+    var first=await e.Refresh("route-on","ChatGPT");
+    Ensure(first.Ready&&first.Services.GetValueOrDefault("ChatGPT")?.Node==b,"ChatGPT selection: "+first.Status);
+    var second=await e.Refresh("route-test","GitHub");
+    Ensure(second.Services["GitHub"].Node==a&&second.Services["ChatGPT"].Node==b&&
+        (await api.Group("出口")).Text("now")==prior&&await p.Routes.Applied(api),"platform isolation");
+    Ensure(second.Services["GitHub"].Backups.SequenceEqual([b]),"platform backup");
+    await e.ReleasePicks(false);
+    Ensure((await api.Group("VQ4 · GitHub")).Text("now")==a,"main budget reset affected platform");
+    var src=p.Inventory[a].Source;
+    Ensure(Engine.Pool(p,second,b,0,new(Source:src)).SequenceEqual([a])&&
+        Engine.Pool(p,second,b,0,new(Area:"美国")).Length==0&&Engine.Pool(p,second,b,0,new(Rate:1)).Length==0,"candidate restrictions");
+    var video=Platform.Catalog.Single(s=>s.Name=="YouTube");
+    var fast=new Score(b,10,1,45,80,new(History.Now,80,.1,""));
+    Ensure(Engine.Cost(video,new(b,200,110),fast)<Engine.Cost(video,new(a,200,100),fast with{Test=fast.Test! with{Mbps=1}}),"video throughput");
+    o.ServiceLimit=e.History.ServiceUsed+1;
+    var limited=await e.Refresh("route-test","GitHub");
+    Ensure(limited.ServiceUsed==o.ServiceLimit&&limited.Services["GitHub"].Tests.Length==1,"shared platform limit");
+    var blocked=await e.Refresh("route-test","ChatGPT");
+    Ensure(blocked.ServiceUsed==o.ServiceLimit&&blocked.Services["ChatGPT"].Message.Contains("用完"),"limit overrun");
+    o.ServiceLimit=576;
+    e.TestActive=()=>true;
+    e.ServiceTest=(_,n)=>Task.FromResult(new ChatResult(n,200,n==b?200:50));
+    Ensure((await e.Refresh("route-test","ChatGPT")).Services["ChatGPT"].Node==b,"active session switched");
+    e.ServiceTest=(_,n)=>Task.FromResult(new ChatResult(n,n==b?403:200,100));
+    Ensure((await e.Refresh("route-test","ChatGPT")).Services["ChatGPT"].Node==b,"single failure during session");
+    Ensure((await e.Refresh("route-test","ChatGPT")).Services["ChatGPT"].Node==a,"repeat failure no fallback");
+    e.TestActive=()=>false;
+    e.ServiceTest=(_,n)=>Task.FromResult(new ChatResult(n,200,n==b?200:50));
+    Ensure((await e.Refresh("route-test","ChatGPT")).Services["ChatGPT"].Node==a,"switch after idle");
+    var fixedRoute=await e.Refresh("route-pick","ChatGPT\n"+b);
+    Ensure(fixedRoute.Services["ChatGPT"].Manual&&(await e.Refresh("route-test","ChatGPT")).Services["ChatGPT"].Node==b,"manual override");
+    await e.Release();
+    Ensure((await api.Group("VQ4 · GitHub")).Text("now")=="出口"&&(await api.Group("VQ4 · ChatGPT")).Text("now")==b,"release preserves manual");
+    e.ServiceTest=(_,n)=>Task.FromResult(new ChatResult(n,403,100));
+    Ensure((await e.Refresh("route-test","GitHub")).Services["GitHub"].Node=="","unavailable platform");
+    o.Platforms.Clear();o.Processes.Clear();e.ServiceTest=null;e.TestActive=null;
+    var cleared=await e.Refresh("route-off","ChatGPT");
+    Ensure(cleared.Ready&&!Routing.Reserved.Any((await api.Groups()).ContainsKey)&&
+        (await api.Call("/rules")).List("rules").Count==1,"restore rules");
+    await MatchTraffic(api,root,doc);
+    Console.WriteLine($"4.3 PASS: {Platform.Catalog.Length} platforms, process rules, priority, conflicts, independent picks, session, manual, release, removal");
+}
+
+// Loopback-only transport: the two test nodes are HTTP stubs, never forward requests.
+static async Task MatchTraffic(Api api,string root,JsonObject doc){
+    using var first=new TcpListener(IPAddress.Loopback,0);first.Start();
+    using var second=new TcpListener(IPAddress.Loopback,0);second.Start();
+    int mixed=doc.Num("mixed-port");
+    var local=doc.DeepClone().AsObject();
+    local["mixed-port"]=mixed;local["allow-lan"]=false;local["find-process-mode"]="strict";
+    var opts=new Options{Platforms=["ChatGPT","GitHub"]};
+    async Task Configure(){
+        var p=new Plan(root,opts);
+        var config=p.Merge(local,doc);
+        int i=0;
+        foreach(var provider in config["proxy-providers"]!.AsObject()){
+            provider.Value!["health-check"]!["enable"]=false;
+            provider.Value.List("payload")[0]!["port"]=((IPEndPoint)(i++==0?first:second).LocalEndpoint).Port;
+        }
+        // No background url-tests: each stub should only see the explicit CONNECT below.
+        foreach(var g in config.List("proxy-groups"))
+            if(g.Text("type")=="url-test")g!["type"]="select";
+        await api.Apply(config);
+        var names=p.Members[All];
+        await api.Choose("出口","REJECT");
+        await api.Choose("VQ4 · ChatGPT",names[0]);await api.Choose("VQ4 · GitHub",names[1]);
+        await api.Choose(Menu,Manual);await api.Choose(Manual,names[1]);
+    }
+    async Task Connect(string target,TcpListener stub,string group,bool direct=false){
+        using var timeout=new CancellationTokenSource(4500);
+        var ct=timeout.Token;
+        using var client=new TcpClient();
+        await client.ConnectAsync(IPAddress.Loopback,mixed,ct);
+        await client.GetStream().WriteAsync(Encoding.ASCII.GetBytes($"CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n"),ct);
+        using var peer=await stub.AcceptTcpClientAsync(ct);
+        if(!direct){
+            using var reader=new StreamReader(peer.GetStream(),Encoding.ASCII,leaveOpen:true);
+            string? line=await reader.ReadLineAsync(ct);
+            Ensure(line?.StartsWith("CONNECT "+target+" ")==true,"wrong stub target: "+line);
+            await peer.GetStream().WriteAsync("HTTP/1.1 200 Connection Established\r\n\r\n"u8.ToArray(),ct);
+        }
+        await client.GetStream().WriteAsync("local test"u8.ToArray(),ct);
+        await Task.Delay(100,ct);
+        Ensure((await api.Call("/connections")).List("connections").Any(c=>c.Strings("chains").Contains(group)),"missing live chain "+group);
+    }
+    try{
+        await Configure();
+        await Connect("chatgpt.com:443",first,"VQ4 · ChatGPT");
+        await Connect("api.github.com:443",second,"VQ4 · GitHub");
+        string proc=Path.GetFileName(Environment.ProcessPath)!;
+        opts.Processes[proc]=true;
+        await Configure();
+        await Connect("chatgpt.com:443",second,Routing.Proxy);
+        opts.Processes[proc]=false;
+        await Configure();
+        await Connect(first.LocalEndpoint.ToString()!,first,Routing.Direct,true);
+        Console.WriteLine("4.3 PASS: loopback transport and actual Mihomo chains for two platforms, process priority and direct");
+    }finally{await api.Apply(doc);}
+}
 
 static void JournalTests(){
     var file=FileAt("diagnostics-v1.jsonl");

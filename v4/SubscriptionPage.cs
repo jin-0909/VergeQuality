@@ -12,8 +12,7 @@ internal sealed partial class Dashboard
         if(v.Plan is not {} plan||plan.Feeds.Count==0){Card(Note("等待 Clash 读取本地远程订阅。"));return;}
         var all=plan.Feeds.Values;
         Card(Row(H($"参与优选  {all.Count(f=>f.Included>0)} / {all.Count}"),Btn("重新读取",()=>app.Run("policy"))),
-            Note("仅管理优选分组。原订阅和原始策略仍由 Clash 管理；用量来自本地缓存，更新订阅请在 Clash 内操作。"),
-            Note(!v.Ready?"当前未接管或暂停中，设置在恢复管理后同步。":"停用会移除本订阅的优选线路，可能切换出口。停用全部时退回 Clash 原始策略。"));
+            Note(!v.Ready?"恢复管理后同步。":"开关只影响优选，停用可能换线。用量来自 Clash 缓存。"));
         foreach(var f in all){
             var head=Row(Stack(Txt(f.Title,17,true,false,true),Note($"{f.State}   ·   {f.Included} / {f.Count} 条参与"+(f.Id==plan.Active?"   ·   Clash 当前订阅":""))),
                 Toggle(!f.Policy.Off,on=>app.ToggleFeed(f,on)));
@@ -44,7 +43,7 @@ internal sealed partial class Dashboard
             throw new Notice($"{t.Header}：请输入 {min} 至 {max} 之间的"+(whole?"整数":"数值")+"。");
         return n;
     }
-    async Task Edit(string title,StackPanel fields,Func<Action<Options>> validate){
+    async Task Edit(string title,StackPanel fields,Func<Action<Options>> validate,string action="policy",string value=""){
         var error=Txt("",13,true,false,true);fields.Spacing=10;fields.Children.Add(error);
         var dialog=new ContentDialog{Title=title,XamlRoot=Shell.XamlRoot,PrimaryButtonText="保存",CloseButtonText="取消",
             Content=new ScrollViewer{Content=fields,MaxHeight=Math.Min(480,Math.Max(140,Shell.ActualHeight-240))}};
@@ -55,7 +54,7 @@ internal sealed partial class Dashboard
                 apply=validate();
             }catch(Notice ex){e.Cancel=true;error.Text=ex.Message;dialog.Title="请检查输入";}
         };
-        if(await dialog.ShowAsync()==ContentDialogResult.Primary&&apply!=null)app.SavePolicy(apply);
+        if(await dialog.ShowAsync()==ContentDialogResult.Primary&&apply!=null)app.SavePolicy(apply,action,value);
     }
     async void EditSource(Subscription f){
         var p=f.Policy;
@@ -72,7 +71,7 @@ internal sealed partial class Dashboard
         await Edit(f.Title,Stack(alias,Columns(Stack(Note("综合优选顺序"),role),reset),
             Note("有健康主力时优先主力。低延迟和手动组不区分主备。重置日填 1–31，只作提示。"),
             Columns(protect,warn),Note("当剩余比例达到停用阈值或订阅已过期，暂停加入优选。以 Clash 下次更新的数据恢复，不在重置日自行清零。"),
-            Columns(cap,test),skip,Note("0 表示不限制。入组限制也适用于手动组；测速限制只影响下载和 UDP。"),
+            Columns(cap,test),skip,Note("0 不限。测速上限适用于下载、UDP 和平台检测。"),
             Columns(expiry,total),Note("到期留空使用订阅值；手动日期在该日结束时到期。")),()=>{
             long until=0;
             if(expiry.Text.Trim()!=""){
