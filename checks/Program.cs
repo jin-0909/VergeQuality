@@ -7,6 +7,14 @@ Ensure(Plan.FlagCode("台湾")=="CN"&&Plan.FlagCode("日本")=="JP"&&Plan.FlagCo
 var exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Clash Verge","verge-mihomo.exe");
 if(!args.Contains("--isolated")){
 var real=Yaml(Path.Combine(DefaultRoot,"clash-verge.yaml"));
+if(args.Contains("--hotspot-check")){
+    using var api=new Api(real);
+    var driver=new WindowsHotspot(()=>api);
+    var adapter=await driver.Tunnel();
+    var wifi=driver.Open(adapter).Read();
+    Console.WriteLine($"READ ONLY: TUN name, address and profile matched. Hotspot capability enabled, state={wifi.State}, ICS={wifi.Source}, clients={wifi.Clients}");
+    return;
+}
 if(args.Contains("--chat-check")){
     using var api=new Api(real);
     var groups=await api.Groups();var plan=new Plan(DefaultRoot);
@@ -59,6 +67,7 @@ using(var api=new Api(real)){
 }
 }
 Regression();
+await HotspotTests.Run();
 foreach(int length in new[]{0,71039,1048576,1048577}){
     int count=0;
     bool valid=await Speed.ReadPayload(new MemoryStream(new byte[length]),bytes=>count+=bytes,default);

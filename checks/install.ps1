@@ -1,5 +1,5 @@
 $ErrorActionPreference="Stop"
-$setup=(Resolve-Path "$PSScriptRoot\..\v4\out\VergeQuality-4.3.1-Setup.exe").Path
+$setup=(Resolve-Path "$PSScriptRoot\..\v4\out\VergeQuality-4.4-Setup.exe").Path
 $dir=Join-Path "$env:TEMP\opencode" ("vq4-install-"+[guid]::NewGuid().ToString('N'))
 $data=Join-Path $env:LOCALAPPDATA "VergeQuality4"
 $key="HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\{5E8E9B3C-E12A-4837-AC77-00CCFCB8294F}_is1"

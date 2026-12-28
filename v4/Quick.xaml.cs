@@ -53,7 +53,7 @@ internal sealed partial class Quick : Window
     }
     public void Paint(){
         Backdrop();
-        if(section is "feeds" or "platforms")Navigate(section);
+        if(section is "feeds" or "platforms" or "hotspot")Navigate(section);
         if(section=="regions"&&!app.Busy)Navigate(section);
         var v=app.State;bool can=v.Ready&&!app.Busy;
         var loc=Location(v);Place.Text=v.Region!=""?"主线路 · "+CountryName(v.Region):v.Online?ModeName(v.Mode):"等待连接";
@@ -66,7 +66,14 @@ internal sealed partial class Quick : Window
         ToolTipService.SetToolTip(Risk,"仅检测请求 · "+TypeLabel(v));
         CountryText.Text=v.Region switch{""=>"选择地区",All=>"全量综合",Fast=>"全量低延迟",Manual=>"全量手动",_=>CountryName(v.Region)};
         ModeText.Text=ModeName(v.Mode);
-        TileState(Country,v.Region!="",can);TileState(Proxy,v.Proxy,app.CanControl);TileState(Tun,v.Tun,app.CanControl);
+        TileState(Country,v.Region!="",can);TileState(Proxy,v.Proxy,app.CanControl);TileState(Tun,v.Tun,app.CanControl||app.Sharing.Enabled);
+        TunLabel.Text=app.Sharing.Enabled?"TUN · 热点绑定":"TUN 模式";
+        var tip=app.Sharing.Enabled?"请先关闭热点绑定":"切换 TUN 模式";
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(Tun,tip);
+        ToolTipService.SetToolTip(Tun,tip);
+        WifiOn.Visibility=app.Sharing.Enabled?Visibility.Visible:Visibility.Collapsed;
+        WifiOff.Visibility=app.Sharing.Enabled?Visibility.Collapsed:Visibility.Visible;
+        ToolTipService.SetToolTip(Wifi,"热点绑定 · "+app.HotspotDetail);
         TileState(Mode,v.Mode!="direct"&&v.Online,app.CanControl);
         TileState(Optimize,v.Ready&&!v.Pending&&!v.ManualPin&&v.Region!=Manual&&v.Region!=Fast&&app.Options.Budget!=0&&v.Region!="",v.Installed&&!app.Busy&&!v.Old);Refresh.IsEnabled=!app.Busy;
         Status.Text=app.Message;ToolTipService.SetToolTip(Status,Status.Text);StatusGlyph.Glyph=app.Busy?"\uE895":v.Ready?"\uE73E":"\uE946";
@@ -108,7 +115,10 @@ internal sealed partial class Quick : Window
         Sub.Visibility=key==""?Visibility.Collapsed:Visibility.Visible;
         Filter.Visibility=key=="apps"?Visibility.Visible:Visibility.Collapsed;
         Body.Children.Clear();selected="";Scroller.ChangeView(null,0,null);
-        if(key=="regions"){
+        if(key=="hotspot"){
+            SubTitle.Text="移动热点";
+            Body.Children.Add(app.HotspotPanel(true));
+        }else if(key=="regions"){
             SubTitle.Text="国家和地区";
             Body.Children.Add(regions.Build(app,true,r=>{if(r==Manual){app.Picker();return;}Navigate("");app.Run("region",r);}));
         }else if(key=="modes"){
@@ -146,13 +156,16 @@ internal sealed partial class Quick : Window
     void OpenMain(object s,RoutedEventArgs e)=>app.Open(0);
     void Subscriptions(object s,RoutedEventArgs e)=>Navigate("feeds");
     void CustomApps(object s,RoutedEventArgs e)=>Navigate("platforms");
+    void WifiPage(object s,RoutedEventArgs e)=>Navigate("hotspot");
     void Settings(object s,RoutedEventArgs e)=>app.Open(5);
     void Countries(object s,RoutedEventArgs e){if(app.State.Mode=="rule")Navigate("regions");else Navigate("modes");}
     void Modes(object s,RoutedEventArgs e)=>Navigate("modes");
     void Applications(object s,RoutedEventArgs e)=>Navigate("apps");
     void FilterChanged(object s,RoutedEventArgs e){if(section=="apps"){ListApps(app.Last);app.Sample();}}
     void SwitchProxy(object s,RoutedEventArgs e)=>app.Run("proxy",app.State.Proxy?"off":"on");
-    void SwitchTun(object s,RoutedEventArgs e)=>app.Run("tun",app.State.Tun?"off":"on");
+    void SwitchTun(object s,RoutedEventArgs e){
+        if(app.Sharing.Enabled)Navigate("hotspot");else app.Run("tun",app.State.Tun?"off":"on");
+    }
     void Pause(object s,RoutedEventArgs e)=>app.Run("pause");
     void Reload(object s,RoutedEventArgs e)=>app.Run("refresh");
     void Mask(object s,RoutedEventArgs e)=>app.Mask();

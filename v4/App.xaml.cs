@@ -9,7 +9,7 @@ public partial class App : Application {
     internal View State=new();
     internal Native Tray=null!;
     internal bool Quitting,Busy;
-    internal bool CanControl=>State.Online&&!State.Old&&!Busy;
+    internal bool CanControl=>State.Online&&!State.Old&&!Busy&&!HotspotChanging;
     string notice="";
     string working="正在同步…";
     internal string Message=>Quitting?"正在交还内核选线…":Busy?working:notice!=""?notice:State.Status;
@@ -51,6 +51,7 @@ public partial class App : Application {
         if(Program.Stop!.WaitOne(0)){Quit();return;}
         if(Program.Wake!.WaitOne(0))Open(0);
         long t=Environment.TickCount64;
+        CheckHotspot(t);
         if(t>nextWatch&&!Busy){
             nextWatch=t+8000;
             if(State.Online!=Engine.ClashUp()||State.Old!=Engine.OldUp())nextSync=0;
@@ -72,6 +73,7 @@ public partial class App : Application {
         if(id==0){panel??=new Quick(this);panel.Toggle();}
         if(id==1)Open(0);if(id==2)Open(5);if(id==3)Quit();
         if(id==4)Open(4);
+        if(id==5)Open(0);
     }
     internal void Open(int page){panel?.HidePanel();main.Open(page);}
     internal void Picker(){panel?.HidePanel();main.Picker();}
@@ -103,6 +105,10 @@ public partial class App : Application {
     void Paint(){if(main.VisibleNow)main.Paint();if(panel?.VisibleNow==true)panel.Paint();}
     internal async void Run(string action="",string value=""){
         if(Quitting||Busy||Program.Preview)return;
+        if(HotspotChanging||Sharing.Enabled&&(action=="tun"&&value=="off"||action=="revert"&&Engine.Guard.Baseline?.Tun==false)){
+            notice=HotspotChanging?"正在处理热点，请稍候。":"请先关闭热点绑定，再关闭 TUN。";
+            nextSync=Environment.TickCount64+2000;Paint();return;
+        }
         working=action is "route-test" or "route-on" or "route-auto"?"正在检测 "+value+"，请稍候…":"正在同步…";
         Busy=true;notice="";if(main.VisibleNow)main.Status();if(panel?.VisibleNow==true)panel.Paint();
         try{
@@ -162,6 +168,7 @@ public partial class App : Application {
     internal async void Quit(){
         if(Quitting)return;Quitting=true;timer.Stop();panel?.HidePanel();main.Status();
         Engine.Lifetime.Cancel();
+        if(!Program.Preview)await ReleaseHotspot();
         while(Busy)await Task.Delay(60);
         try{if(!Program.Preview)await Task.Run(Engine.Release);Engine.Log.Add(EventKind.退出);}
         catch(Exception ex){Engine.Log.Add(EventKind.退出,ex,EventKind.交还内核);if(!Program.Silent)Native.Alert("内核无法连接，未能解除固定。请在 Clash 中检查当前地区的节点。");}
@@ -215,6 +222,7 @@ public partial class App : Application {
             var rows=new[]{"msedge.exe","chrome.exe","Telegram.exe","Steam.exe","Discord.exe","其他应用"}.Select((name,i)=>new Flow(name,"example.com","TCP",i%2==0?"东京":"DIRECT",200,10,524288/(i+1),51876/(i+1),i%2==0)).ToList();
             rows.Add(new("msedge.exe","example.org","TCP","DIRECT",200,10,0,0,false));
             Last=new(rows,20,1048576*8.62,333824);
+            Sharing=new(true,true,true,2);
             Open(0);await Task.Delay(500);await Capture(main.Surface,"overview");
             Action(0);await Task.Delay(500);
             for(int i=0;i<30;i++)panel!.Traffic(new(rows,20,1048576*(i==29?8.62:4+2*Math.Sin(i*.91)+2*Math.Cos(i*2.5)),333824));
@@ -222,6 +230,7 @@ public partial class App : Application {
             panel.TestHover();await Task.Delay(250);await Capture(panel.Surface,"hover");
             panel.TestPage("apps",false);await Task.Delay(380);panel.Traffic(Last);await Capture(panel.Surface,"connections");
             panel.TestPage("feeds");await Task.Delay(280);await Capture(panel.Surface,"feeds");
+            panel.TestPage("hotspot");await Task.Delay(280);await Capture(panel.Surface,"hotspot");
             panel.TestPage("modes");panel.TestPage("regions");panel.HidePanel();
             Options.Platforms.UnionWith(["ChatGPT","GitHub"]);
             Options.Processes["Example.exe"]=false;Options.Processes["ExamplePlayer.exe"]=true;

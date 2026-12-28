@@ -1,6 +1,6 @@
 # Verge 优选 · VergeQuality
 
-Windows 上的 Clash Verge Rev 辅助工具。按平台独立选线、按进程分流，在托盘查看流量、切换地区和控制系统代理与 TUN。使用 C#、WinUI 3 和 .NET 10 开发，当前版本 **4.3.1**。本项目独立于 Clash Verge Rev。
+Windows 上的 Clash Verge Rev 辅助工具。按平台独立选线、按进程分流，通过 Windows 移动热点共享 TUN，在托盘查看流量、切换地区和控制系统代理与 TUN。使用 C#、WinUI 3 和 .NET 10 开发，当前版本 **4.4.0**。本项目独立于 Clash Verge Rev。
 
 > **仅发布源码。** 本仓库不提供安装包、便携版或其他预编译程序。GitHub 的 “Download ZIP” 下载的是源代码。第三方构建未经本项目维护者验证。
 
@@ -10,7 +10,7 @@ Windows 上的 Clash Verge Rev 辅助工具。按平台独立选线、按进程�
 | :---: | :---: |
 | ![快捷面板，模拟数据](docs/quick.png) | ![应用连接，模拟数据](docs/connections.png) |
 
-[4.3.1 更新与用法](docs/4.3.md) · [分流管理](docs/management.png) · [应用分流](docs/processes.png) · [国家和地区](docs/regions.png) · [节点预览](docs/nodes.png) · [平台检测](docs/tests.png) · [托盘专线](docs/routes.png) · [设置](docs/settings.png)
+[4.4 热点绑定](docs/4.4.md) · [总览](docs/overview.png) · [托盘热点](docs/hotspot.png) · [4.3.1 更新与用法](docs/4.3.md) · [分流管理](docs/management.png) · [应用分流](docs/processes.png) · [国家和地区](docs/regions.png) · [节点预览](docs/nodes.png) · [平台检测](docs/tests.png) · [托盘专线](docs/routes.png) · [设置](docs/settings.png)
 
 ![应用自定义：平台优选，模拟数据](docs/platforms.png)
 
@@ -18,6 +18,7 @@ Windows 上的 Clash Verge Rev 辅助工具。按平台独立选线、按进程�
 
 ## 功能
 
+- **热点绑定**：在总览或托盘的 Wi-Fi 页面开启。使用 Windows 移动热点共享当前 Clash TUN，显示连接设备数并核对共享来源。需要无线网卡、TUN 和自动路由。默认关闭，正常退出时尝试关闭由助手启动的热点。电脑进程规则不适用于手机上的应用。
 - **分流管理**：核对主策略和各组的选择，按域名查看预计规则与实际活动连接。可单独确认策略组跟随优选，或取消跟随。地区列表显示切换范围。
 - **应用自定义 → 平台优选**：为 ChatGPT、Gemini、GitHub、YouTube 等 14 个平台独立检测和选线。可限制候选订阅、地区和倍率，或固定已通过检测的节点。默认全部关闭。
 - **应用自定义 → 应用与进程**：从活动连接、运行中的进程或 EXE 添加规则，选择代理、直连或跟随原规则。进程优先于平台。需要规则模式，且连接须由 Mihomo 接管并识别。

@@ -87,6 +87,7 @@ internal sealed partial class Dashboard:Window
                 Txt(v.Node==""?"等待线路数据":(v.Mode=="rule"?"主策略 "+v.Main+" · ":"")+v.Node,14,false,true,true)),Btn("切换地区",()=>Open(2),true)),
                 Columns(Stack(Note("订阅来源"),Txt($"{p?.Sources.Count??0}",22,true)),Stack(Note("可选线路"),Txt($"{p?.Nodes.Count??0}",22,true)),
                     Stack(Note("覆盖地区"),Txt($"{p?.AreaCount??0}",22,true)),Stack(Note("本组可用"),Txt($"{v.Live} / {v.Total}",22,true))));
+            Card(app.HotspotPanel(false));
             if(v.Mode=="rule"&&v.Map!=null&&p!=null)OverviewRoutes(v.Map,p);
             if(v.Region!=""&&!v.Pending)Card(Row(H(v.Region==Manual?"手动选择":v.Region==Fast||app.Options.Budget==0?"低延迟优选":"综合优选"),
                 Btn("评分与记录",()=>Open(3))),Note(Decision(v)));
@@ -106,6 +107,7 @@ internal sealed partial class Dashboard:Window
             var mode=new ComboBox{ItemsSource=new[]{"规则模式","全局模式","直连模式"},SelectedIndex=Array.IndexOf(new[]{"rule","global","direct"},v.Mode)};
             mode.SelectionChanged+=(_,_)=>{if(mode.SelectedIndex>=0)app.Run("mode",new[]{"rule","global","direct"}[mode.SelectedIndex]);};
             proxy.IsEnabled=tun.IsEnabled=mode.IsEnabled=app.CanControl;
+            if(app.Sharing.Enabled){tun.IsEnabled=false;ToolTipService.SetToolTip(tun,"请先关闭热点绑定");}
             Card(Row(H("网络控制"),Line(proxy,tun,mode)),Note("系统代理和 TUN 由 Clash Verge 切换并保存，面板显示实际运行状态。"));
         }else if(index==1){
             Meter();var sw=new ToggleSwitch{Header="连接范围",OnContent="仅代理",OffContent="全部",IsOn=only};
@@ -130,7 +132,7 @@ internal sealed partial class Dashboard:Window
             var files=Btn("查看备份",()=>{if(Directory.Exists(Home))Process.Start(new ProcessStartInfo(Home){UseShellExecute=true});});
             files.IsEnabled=Directory.Exists(Home);
             var project=new Uri("https://github.com/jin-0909/VergeQuality");
-            Card(Row(Stack(H("Verge 优选   4.3.1"),
+            Card(Row(Stack(H("Verge 优选   4.4.0"),
                 new HyperlinkButton{Content=project.AbsoluteUri,NavigateUri=project,Padding=new Thickness(0)}),
                 new HyperlinkButton{Content="☆  欢迎点个 Star",NavigateUri=project}));
             Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause),Line(restore,files),

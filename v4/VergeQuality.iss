@@ -4,8 +4,8 @@
 [Setup]
 AppId={{{#ProductId}}
 AppName=Verge 优选
-AppVersion=4.3.1
-AppVerName=Verge 优选 4.3.1
+AppVersion=4.4.0
+AppVerName=Verge 优选 4.4.0
 AppPublisher=Verge 优选
 DefaultDirName={localappdata}\Programs\VergeQuality4
 PrivilegesRequired=lowest
@@ -16,11 +16,11 @@ SetupIconFile=app.ico
 UninstallDisplayIcon={app}\VergeQuality4.exe
 DisableProgramGroupPage=yes
 DisableDirPage=no
-VersionInfoVersion=4.3.1.0
-VersionInfoDescription=Verge 优选 4.3.1 Windows x64
+VersionInfoVersion=4.4.0.0
+VersionInfoDescription=Verge 优选 4.4.0 Windows x64
 WizardStyle=modern
 OutputDir=out
-OutputBaseFilename=VergeQuality-4.3.1-Setup
+OutputBaseFilename=VergeQuality-4.4-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=no
@@ -90,8 +90,8 @@ begin
      (CompareText(ExtractFileName(OldUninstaller), 'unins000.exe') <> 0) then
     OldUninstaller := '';
   Maintenance := CreateInputOptionPage(wpWelcome, '维护 Verge 优选',
-    '已安装 ' + OldVersion + '    ·    当前安装包 4.3.1', OldDir, True, False);
-  Maintenance.Add('更新  —  在原位置安装 4.3.1，保留设置和启动方式');
+    '已安装 ' + OldVersion + '    ·    当前安装包 4.4.0', OldDir, True, False);
+  Maintenance.Add('更新  —  在原位置安装 4.4.0，保留设置和启动方式');
   Maintenance.Add('修改  —  选择安装位置、修复程序或调整桌面快捷方式');
   Maintenance.Add('卸载  —  还原 Clash 脚本并移除助手和本地设置');
   Maintenance.SelectedValueIndex := 0;
