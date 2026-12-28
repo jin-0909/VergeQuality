@@ -1,8 +1,8 @@
 [Setup]
 AppId={{5E8E9B3C-E12A-4837-AC77-00CCFCB8294F}
 AppName=Verge 优选
-AppVersion=4.0.2
-AppVerName=Verge 优选 4.0.2
+AppVersion=4.1.0
+AppVerName=Verge 优选 4.1.0
 AppPublisher=Verge 优选
 DefaultDirName={localappdata}\Programs\VergeQuality4
 PrivilegesRequired=lowest
@@ -13,11 +13,11 @@ SetupIconFile=app.ico
 UninstallDisplayIcon={app}\VergeQuality4.exe
 DisableProgramGroupPage=yes
 DisableDirPage=yes
-VersionInfoVersion=4.0.2.0
-VersionInfoDescription=Verge 优选 4.0.2 Windows x64
+VersionInfoVersion=4.1.0.0
+VersionInfoDescription=Verge 优选 4.1.0 Windows x64
 WizardStyle=modern
 OutputDir=out
-OutputBaseFilename=VergeQuality-4.0-Setup
+OutputBaseFilename=VergeQuality-4.1-Setup
 Compression=lzma2/fast
 SolidCompression=yes
 CloseApplications=no
@@ -69,7 +69,7 @@ begin
   Result := '';
   if RegKeyExists(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Uninstall\{5E8E9B3C-E12A-4837-AC77-00CCFCB8294F}_is1') then
     if not Control('--stop') then
-      Result := '请先从托盘退出 Verge 优选 4.0，再重新安装。';
+      Result := '请先从托盘退出 Verge 优选，再重新安装。';
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);

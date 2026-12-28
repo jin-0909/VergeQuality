@@ -13,7 +13,7 @@
       <FontIcon FontSize="16" Glyph="&#xE774;" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"/>
       <TextBlock Text="Verge 优选" VerticalAlignment="Center" Grid.Column="1" Margin="11,0" FontSize="13"/>
     </Grid>
-    <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Auto" OpenPaneLength="204" ExpandedModeThresholdWidth="900" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="True" IsTitleBarAutoPaddingEnabled="False">
+    <NavigationView x:Name="Nav" Grid.Row="1" PaneDisplayMode="Left" OpenPaneLength="186" IsBackButtonVisible="Collapsed" IsSettingsVisible="False" IsPaneToggleButtonVisible="True" IsTitleBarAutoPaddingEnabled="False">
       <NavigationView.MenuItems>
         <NavigationViewItem Content="运行总览" Tag="0"><NavigationViewItem.Icon><FontIcon Glyph="&#xE80F;"/></NavigationViewItem.Icon></NavigationViewItem>
         <NavigationViewItem Content="应用连接" Tag="1"><NavigationViewItem.Icon><FontIcon Glyph="&#xECAA;"/></NavigationViewItem.Icon></NavigationViewItem>
@@ -22,9 +22,9 @@
         <NavigationViewItem Content="订阅来源" Tag="4"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8F1;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
       <NavigationView.FooterMenuItems><NavigationViewItem Content="设置" Tag="5" Icon="Setting"/></NavigationView.FooterMenuItems>
-      <Grid RowDefinitions="Auto,*" Padding="30,22,24,0">
+      <Grid x:Name="ContentArea" RowDefinitions="Auto,*" Padding="24,20,18,0">
         <Grid ColumnDefinitions="*,Auto" Margin="0,0,6,17">
-          <TextBlock x:Name="Heading" Style="{StaticResource TitleTextBlockStyle}"/>
+          <TextBlock x:Name="Heading" Style="{StaticResource TitleTextBlockStyle}" TextTrimming="CharacterEllipsis"/>
           <Button x:Name="Refresh" Click="Reload" Grid.Column="1" VerticalAlignment="Center">
             <StackPanel Orientation="Horizontal" Spacing="9"><FontIcon FontSize="14" Glyph="&#xE72C;"/><TextBlock Text="立即刷新"/></StackPanel>
           </Button>

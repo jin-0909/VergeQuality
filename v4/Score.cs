@@ -5,7 +5,15 @@ using System.Security.Cryptography;
 using System.Net.Http;
 namespace VergeQuality4;
 internal record Sample(long At,double Mbps,double? Loss,string Fingerprint);
-internal record Score(string Node,double Delay,double Jitter,double Base,double Points=0,Sample? Test=null);
+internal record Score(string Node,double Delay,double Jitter,double Base,double Points=0,Sample? Test=null)
+{
+    public double DelayPoints=>30/(1+Delay/150);
+    public double Stability=>Base-DelayPoints;
+    public double DownloadPoints=>30*Math.Min(1,Math.Log(1+(Test?.Mbps??0))/Math.Log(81));
+    public double Loss=>Test?.Loss??.5;
+    public double UdpPoints=>15*(1-Loss);
+}
+internal record ChangeLog(long At,string Region,string From,string To,string Reason,bool Failover=false);
 internal sealed class History
 {
     public Dictionary<string,Sample> Tests{get;set;}=new();
@@ -13,18 +21,34 @@ internal sealed class History
     public Dictionary<string,string> Owned{get;set;}=new();
     public string Day{get;set;}="";
     public int Used{get;set;}
+    public string Month{get;set;}="";
+    public long Downloaded{get;set;}
+    public List<ChangeLog> Changes{get;set;}=[];
+    public Dictionary<string,long> Cooldown{get;set;}=new();
+    public long LastSwitch{get;set;}
+    public void Log(string region,string from,string to,string reason,bool failover=false){
+        Changes.Insert(0,new(Now,region,from,to,reason,failover));
+        if(Changes.Count>100)Changes.RemoveRange(100,Changes.Count-100);
+        Store();
+    }
     public string Region{get;set;}="";
     public string Active{get;set;}="";
     public bool UsingMenu{get;set;}
     public void Store()=>Save("scores.json",this);
+    public void Calendar(){
+        string today=DateTime.Today.ToString("yyyy-MM-dd");
+        if(Day!=today){Day=today;Used=0;}
+        if(Month!=today[..7]){Month=today[..7];Downloaded=0;}
+    }
     public void Clean(Plan plan)
     {
-        if(Day!=DateTime.Today.ToString("yyyy-MM-dd")){Day=DateTime.Today.ToString("yyyy-MM-dd");Used=0;}
+        Calendar();
+        foreach(var (n,t) in Cooldown.ToArray())if(t<=Now||!plan.Nodes.ContainsKey(n))Cooldown.Remove(n);
         foreach(var (n,t) in Tests.ToArray())if(t.Fingerprint!=plan.Fingerprints.GetValueOrDefault(n)||Now-t.At>604800)Tests.Remove(n);
         foreach(var (r,n) in Owned.ToArray())if(!plan.Members.TryGetValue(r,out var members)||!members.Contains(n))Owned.Remove(r);
-        foreach(var r in Rounds.Keys.ToArray())if(!plan.Members.TryGetValue(r,out var members)||!members.Any(Tests.ContainsKey))Rounds.Remove(r);
+        foreach(var r in Rounds.Keys.ToArray())if(!plan.Members.ContainsKey(r))Rounds.Remove(r);
     }
-    static long Now=>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+    public static long Now=>DateTimeOffset.UtcNow.ToUnixTimeSeconds();
     public static Dictionary<string,Score> Health(JsonObject providers,JsonObject groups)
     {
         var result=new Dictionary<string,Score>();
@@ -44,24 +68,44 @@ internal sealed class History
     }
     public List<Score> Rank(IEnumerable<Score> live)=>live.Select(x=>{
         var t=Tests.GetValueOrDefault(x.Node);if(t==null||Now-t.At>43200||t.Mbps<=0)return x;
-        var points=x.Base+30*Math.Min(1,Math.Log(1+t.Mbps)/Math.Log(81))+15*(1-(t.Loss??.5));
-        return x with{Points=Math.Round(points,2),Test=t};
+        var s=x with{Test=t};
+        return s with{Points=Math.Round(s.Base+s.DownloadPoints+s.UdpPoints,2)};
     }).Where(x=>x.Test!=null).OrderByDescending(x=>x.Points).ToList();
     public static string? Winner(List<Score> list,string current)
     {
         if(list.Count==0)return null;
         var old=list.FirstOrDefault(s=>s.Node==current);
-        return old!=null&&(old.Test?.Loss??0)<.3&&old.Points+4>=list[0].Points?current:list[0].Node;
+        return old!=null&&old.Loss<.3&&old.Points+4>=list[0].Points?current:list[0].Node;
     }
-    public async Task Probe(Plan plan,string region,string current,List<Score> live,string core,JsonObject cfg,CancellationToken ct)
+    public string[] Shortlist(List<Score> live,string current)
     {
-        if(live.Count<2||Used>=32||Now-Rounds.GetValueOrDefault(region)<10800)return;
-        var ready=live.OrderByDescending(s=>s.Base).Select(s=>s.Node).Where(n=>Now-(Tests.GetValueOrDefault(n)?.At??0)>=10800)
+        var candidates=live.Where(s=>!Cooldown.ContainsKey(s.Node)).OrderByDescending(s=>s.Base).Select(s=>s.Node).ToArray();
+        var top=candidates.OrderBy(n=>n!=current).Take(8);
+        return top.Concat(candidates.OrderBy(n=>Tests.GetValueOrDefault(n)?.At??0)).Distinct().Take(10).ToArray();
+    }
+    public string[] Picks(string[] pool,string current,int limit){
+        var ready=pool.Where(n=>Now-(Tests.GetValueOrDefault(n)?.At??0)>=10800)
             .OrderBy(n=>n!=current).ThenBy(n=>Tests.GetValueOrDefault(n)?.At??0).ToArray();
-        var picks=ready.DistinctBy(n=>n.Split(']')[0]).Concat(ready).Distinct().Take(Math.Min(4,32-Used)).ToArray();
-        if(picks.Length==0)return;
+        // Always give an older / unmeasured candidate a slot, even with many sources.
+        var rotation=ready.FirstOrDefault(n=>n!=current&&pool.Skip(8).Contains(n));
+        var order=ready.Where(n=>n==current).Concat(ready.Where(n=>n==rotation))
+            .Concat(ready.DistinctBy(n=>n.Split(']')[0])).Concat(ready);
+        return order.Distinct().Take(Math.Clamp(limit-Used,0,4)).ToArray();
+    }
+    public async Task<string> Probe(Plan plan,string region,string current,string[] pool,int limit,string core,JsonObject cfg,CancellationToken ct)
+    {
+        if(limit==0)return "已关闭下载测速";
+        if(Used>=limit)return "今日共享测速额度已用完";
+        if(pool.Length<2)return "不足两条可测线路";
+        long next=Rounds.GetValueOrDefault(region)+10800;
+        if(Now<next)return $"下轮最早 {DateTimeOffset.FromUnixTimeSeconds(next).LocalDateTime:MM-dd HH:mm}";
+        var picks=Picks(pool,current,limit);
+        if(picks.Length==0)return "候选线路均在采样间隔内";
         ct.ThrowIfCancellationRequested();Used+=picks.Length;Rounds[region]=Now;Store();
-        await Speed.Measure(core,cfg,plan,picks,Tests,ct);Store();
+        try{
+            await Speed.Measure(core,cfg,plan,picks,Tests,ct,count=>{Calendar();Downloaded+=count;});
+            return $"本轮采样 {picks.Length} 条";
+        }finally{Store();}
     }
 }
 internal static class Speed
@@ -93,7 +137,7 @@ internal static class Speed
         try{await proc.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(25));Ensure(proc.ExitCode==0,"Mihomo 校验未通过，未应用新配置。");}
         finally{Stop(proc);}
     }
-    public static async Task Measure(string exe,JsonObject cfg,Plan plan,string[] names,Dictionary<string,Sample> output,CancellationToken ct)
+    public static async Task Measure(string exe,JsonObject cfg,Plan plan,string[] names,Dictionary<string,Sample> output,CancellationToken ct,Action<int> count)
     {
         var work=FileAt("probe");Directory.CreateDirectory(work);
         var dns=new JsonObject();foreach(var key in new[]{"enable","ipv6","nameserver","proxy-server-nameserver"})
@@ -116,12 +160,12 @@ internal static class Speed
             foreach(var p in ports)
             {
                 ct.ThrowIfCancellationRequested();
-                var speed=await Download(p.Tcp,ct);
+                var speed=await Download(p.Tcp,ct,count);
                 output[p.Name]=new(DateTimeOffset.UtcNow.ToUnixTimeSeconds(),speed,await losses[p.Name],plan.Fingerprints[p.Name]);
             }
         }finally{Stop(proc);}
     }
-    static async Task<double> Download(int port,CancellationToken ct)
+    static async Task<double> Download(int port,CancellationToken ct,Action<int> count)
     {
         try{
             using var handler=new SocketsHttpHandler{UseProxy=false,AllowAutoRedirect=false,ConnectCallback=async (_,token)=>{
@@ -129,9 +173,22 @@ internal static class Speed
                 try{await s.ConnectAsync(IPAddress.Loopback,port,token);return new NetworkStream(s,true);}catch{s.Dispose();throw;}
             }};
             using var client=new HttpClient(handler){Timeout=TimeSpan.FromSeconds(8),MaxResponseContentBufferSize=1048576};
-            var sw=Stopwatch.StartNew();var data=await client.GetByteArrayAsync($"https://{Host}/__down?bytes=1048576",ct);
-            return data.Length==1048576?Math.Round(8.388608/sw.Elapsed.TotalSeconds,2):0;
+            using var timeout=CancellationTokenSource.CreateLinkedTokenSource(ct);timeout.CancelAfter(8000);
+            var sw=Stopwatch.StartNew();
+            using var response=await client.GetAsync($"https://{Host}/__down?bytes=1048576",HttpCompletionOption.ResponseHeadersRead,timeout.Token);
+            response.EnsureSuccessStatusCode();
+            using var stream=await response.Content.ReadAsStreamAsync(timeout.Token);
+            return await ReadPayload(stream,count,timeout.Token)?Math.Round(8.388608/sw.Elapsed.TotalSeconds,2):0;
         }catch{return 0;}
+    }
+    internal static async Task<bool> ReadPayload(Stream stream,Action<int> count,CancellationToken token){
+        var buffer=new byte[32768];int remaining=1048576;
+        while(remaining>0){
+            var size=await stream.ReadAsync(buffer.AsMemory(0,Math.Min(buffer.Length,remaining)),token);
+            if(size==0)return false;
+            remaining-=size;count(size);
+        }
+        return true;
     }
     static async Task<double?> Udp(int port,CancellationToken ct)
     {

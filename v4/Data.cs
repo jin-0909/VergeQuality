@@ -11,10 +11,15 @@ using YamlDotNet.RepresentationModel;
 using YamlDotNet.Core;
 
 namespace VergeQuality4;
-internal sealed class Notice(string message) : Exception(message);
+internal sealed class Notice(string message,int status=0) : Exception(message)
+{
+    public int Status {get;}=status;
+}
 internal static class Data
 {
     public const string Menu="按国家/地区选择", Prefix="地区 · ", Sign="// VergeQuality 4 | 自动生成，请勿手改。";
+    public const string All=Prefix+"全部节点 · 综合", Fast=Prefix+"全部节点 · 低延迟", Manual=Prefix+"全部节点 · 手动";
+    public static bool IsArea(string key)=>key!=All&&key!=Fast&&key!=Manual;
     public static readonly string Local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     public static readonly string DefaultRoot=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"io.github.clash-verge-rev.clash-verge-rev");
     public static string Home=Path.Combine(Local,"VergeQuality4");
@@ -103,11 +108,19 @@ internal sealed class Api : IDisposable
         req.Headers.ConnectionClose=true;
         if(data!=null)req.Content=new StringContent(JsonSerializer.Serialize(data),Encoding.UTF8,"application/json");
         using var resp=await client.SendAsync(req);
-        Ensure(resp.IsSuccessStatusCode,$"内核未接受操作（{(int)resp.StatusCode}），请检查 Clash 状态。");
+        if(!resp.IsSuccessStatusCode)throw new Notice($"内核未接受操作（{(int)resp.StatusCode}），请检查 Clash 状态。",(int)resp.StatusCode);
         var bytes=await resp.Content.ReadAsByteArrayAsync();
         return bytes.Length==0?new():JsonNode.Parse(bytes)!.AsObject();
     }
     public async Task<JsonObject> Groups()=> (await Call("/proxies"))["proxies"]!.AsObject();
+    public Task<JsonObject> Group(string name)=>Call("/proxies/"+Uri.EscapeDataString(name));
+    public async Task<bool> CheckNode(Plan plan,string name,string testUrl=Plan.TestUrl)
+    {
+        if(!plan.ProviderOf.TryGetValue(name,out var id))return false;
+        var url=$"/providers/proxies/{id}/{Uri.EscapeDataString(name)}/healthcheck?timeout=3500&expected=204&url="+Uri.EscapeDataString(testUrl);
+        try{return (await Call(url)).Num("delay")>0;}
+        catch(Notice e) when(e.Status is 503 or 504){return false;}
+    }
     public async Task<JsonObject> Providers()=> (await Call("/providers/proxies"))["providers"]!.AsObject();
     public Task Choose(string group,string? name)=>Call("/proxies/"+Uri.EscapeDataString(group),name==null?"DELETE":"PUT",name==null?null:new{name});
     public Task Apply(JsonObject cfg)=>Call("/configs","PUT",new{payload=Payload(cfg)});
@@ -135,11 +148,16 @@ internal sealed class Plan
     {
         var found=Names.Matches(s.Replace("[SG.GS]","",StringComparison.OrdinalIgnoreCase)).Reverse().Select(x=>x.Value)
             .Where(x=>!new[]{"in","no","it","is","to","by","as","do","at","me","so","my","am","be"}.Contains(x));
-        var t=found.FirstOrDefault(x=>!char.IsSurrogate(x[0]))??found.FirstOrDefault();
+        // Service labels (AI, Ai视频) are not evidence of a country.
+        var t=found.FirstOrDefault(x=>char.IsSurrogate(x[0]))
+            ??found.FirstOrDefault(x=>x.Length>2||!x.All(char.IsAscii))
+            ??found.FirstOrDefault(x=>!x.Equals("AI",StringComparison.OrdinalIgnoreCase));
         return t==null?"其他":Aliases[t];
     }
     public readonly Dictionary<string,JsonObject> Nodes=new();
     public readonly Dictionary<string,string> Fingerprints=new();
+    public readonly Dictionary<string,string> ProviderOf=new(),SourceOf=new(),AreaOf=new();
+    public int AreaCount=>Members.Keys.Count(IsArea);
     public readonly Dictionary<string,string[]> Members=new();
     public readonly Dictionary<string,int> Sources=new();
     public readonly List<string> Skipped=new();
@@ -175,11 +193,13 @@ internal sealed class Plan
                     Regex.IsMatch(n,@"[\x00-\x1f`]|剩余流量|剩餘流量|流量重置|距离下次重置|距離下次重置|套餐到期|订阅已过期|訂閱已過期|续费|續費|防失联|在线客服|售前/售后|大规模通报|到期时间|到期時間|流量用尽|订阅到期|官网地址|更新订阅|剩余天数|expire[sd]?[: ]|traffic left|://",RegexOptions.IgnoreCase)) continue;
                 Nodes.Add(display,node);Fingerprints.Add(display,Hash(uid+node.ToJsonString()));
                 names.Add(n);payload.Add(node.DeepClone());string area=Region(n);
+                SourceOf[display]=label;AreaOf[display]=area;
                 if(!buckets.ContainsKey(area))buckets[area]=new();buckets[area].Add(display);
             }
             if(names.Count==0){Skipped.Add(label);continue;}
             Sources.Add(label,names.Count);Valid|=Active==uid;
             var key="VQ4-"+Hash(uid+label+payload.ToJsonString())[..16];
+            foreach(var name in names)ProviderOf[prefix+name]=key;
             var provider=new JsonObject{["override"]=new JsonObject{["additional-prefix"]=prefix},["health-check"]=new JsonObject{
                 ["enable"]=true,["url"]=TestUrl,["interval"]=300,["lazy"]=false,["expected-status"]=204}};
             var pin=provider.DeepClone().AsObject();pin["type"]="inline";pin["payload"]=payload;Inline[key]=pin;
@@ -187,9 +207,21 @@ internal sealed class Plan
         }
         foreach(var region in Regions.Select(r=>r[1]).Append("其他").Distinct())
             if(buckets.TryGetValue(region,out var list))Members[Prefix+region]=list.ToArray();
-        if(Members.Count>0)Additions.Add(new JsonObject{["name"]=Menu,["type"]="select",["proxies"]=ArrayOf(Members.Keys)});
-        foreach(var m in Members)Additions.Add(new JsonObject{["name"]=m.Key,["type"]="url-test",["use"]=ArrayOf(Providers.Select(p=>p.Key)),
-            ["filter"]=Pattern(m.Value),["empty-fallback"]="REJECT",["url"]=TestUrl,["interval"]=300,["lazy"]=false,["tolerance"]=0,["expected-status"]=204});
+        if(Members.Count>0){
+            var allNodes=Nodes.Keys.ToArray();
+            Members[All]=allNodes;Members[Fast]=allNodes;Members[Manual]=allNodes;
+            Additions.Add(new JsonObject{["name"]=Menu,["type"]="select",["proxies"]=ArrayOf(Members.Keys)});
+        }
+        foreach(var m in Members){
+            var group=new JsonObject{["name"]=m.Key,["type"]=m.Key==Manual?"select":"url-test",
+                ["use"]=ArrayOf(Providers.Select(p=>p.Key)),["empty-fallback"]="REJECT"};
+            if(IsArea(m.Key))group["filter"]=Pattern(m.Value);
+            if(m.Key!=Manual){
+                group["url"]=TestUrl;group["interval"]=300;group["lazy"]=false;
+                group["tolerance"]=0;group["expected-status"]=204;
+            }
+            Additions.Add(group);
+        }
         Script=Sign+"\nconst vq = ["+Providers.ToJsonString()+","+Additions.ToJsonString()+"];\n"+"""
         function main(config){
           const groups=config["proxy-groups"]||[], menu="按国家/地区选择";
@@ -208,7 +240,7 @@ internal sealed class Plan
     public static bool ManagedKey(string k)=>Regex.IsMatch(k,"^VQ[24]-[0-9a-f]{16}$");
     public static string Selector(JsonObject cfg)
     {
-        var list=cfg.List("proxy-groups").Where(g=>g.Text("type")=="select"&&g.Text("name")!=Menu).ToArray();
+        var list=cfg.List("proxy-groups").Where(g=>g.Text("type")=="select"&&g.Text("name")!=Menu&&g.Text("name")!=Manual).ToArray();
         var target=cfg.Strings("rules").FirstOrDefault(r=>Regex.IsMatch(r,@"^\s*(MATCH|FINAL)\s*,",RegexOptions.IgnoreCase))?.Split(',')[1].Trim();
         Ensure(list.Length>0,"订阅缺少 select 主策略组。");
         return (list.FirstOrDefault(g=>g.Text("name")==target)??list.First()).Text("name");

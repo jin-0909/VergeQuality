@@ -52,8 +52,14 @@ internal sealed class Native : IDisposable
     {
         activate=activated;var hwnd=WindowNative.GetWindowHandle(owner);
         data=new(){Size=Marshal.SizeOf<IconData>(),Window=hwnd,Id=1,Flags=7,Callback=0x8294,
-            Icon=Icon(),Tip="Verge 优选 4.0.2",Info="",Label=""};
+            Icon=Icon(),Tip="Verge 优选 4.1.0",Info="",Label=""};
         handler=Callback;SetWindowSubclass(hwnd,handler,1,0);Shell_NotifyIconW(0,ref data);
+    }
+    public void Warn(){
+        var note=data;note.Flags=16;note.InfoFlags=2;
+        note.Label="Verge 优选 · 网络设置变更";
+        note.Info="检测到外部修改。点击查看差异，可接受变化或恢复上次状态。";
+        Shell_NotifyIconW(1,ref note);
     }
     nint Callback(nint h,uint message,nuint w,nint l,nuint id,nuint refData)
     {
@@ -62,7 +68,8 @@ internal sealed class Native : IDisposable
             var old=data.Icon;data.Icon=Icon();Shell_NotifyIconW(1,ref data);DestroyIcon(old);
         }
         if(message==data.Callback){
-            if(l==0x202||l==0x401)activate(0);
+            if(l==0x405)activate(1);
+            else if(l==0x202||l==0x401)activate(0);
             else if(l==0x205){
                 var menu=CreatePopupMenu();AppendMenuW(menu,0,1,"打开 Verge 优选");AppendMenuW(menu,0,2,"设置");
                 AppendMenuW(menu,0x800,0,"");AppendMenuW(menu,0,3,"退出并交还内核选线");

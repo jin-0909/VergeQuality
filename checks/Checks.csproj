@@ -6,6 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../v4/Data.cs;../v4/Engine.cs;../v4/Score.cs;../v4/Network.cs;../v4/VergeTray.cs"/>
+    <Compile Include="../v4/Protection.cs;../v4/Selection.cs"/>
     <Content Include="../v4/regions.json" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="YamlDotNet" Version="18.1.2"/>
   </ItemGroup>

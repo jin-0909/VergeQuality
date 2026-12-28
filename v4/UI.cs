@@ -48,11 +48,11 @@ internal static class UI
     }
     public static string Quality(View v){
         var r=v.Info?["risk"];
-        return int.TryParse(r.Text("risk_score"),out int score)&&score is >=0 and <=100?$"纯净度 {100-score}":"纯净度暂无";
+        return int.TryParse(r.Text("risk_score"),out int score)&&score is >=0 and <=100?$"风险参考分 {score}":"风险分暂无";
     }
     public static void CopyAddress(View v){if(PlainIp(v)=="")return;var p=new DataPackage();p.SetText(PlainIp(v));Clipboard.SetContent(p);}
     public static string[] SortedRegions(View v,string term="")=>v.Plan?.Members.Keys.Where(r=>CountryName(r).Contains(term,StringComparison.OrdinalIgnoreCase))
-        .OrderByDescending(r=>r==v.Region).ToArray()??[];
+        .OrderBy(r=>IsArea(r)).ThenByDescending(r=>r==v.Region).ToArray()??[];
     public static string RegionDetail(View v,string region)
     {
         var nodes=v.Plan!.Members[region];var live=nodes.Where(v.Health.ContainsKey).Select(x=>v.Health[x].Delay).ToArray();

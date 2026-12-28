@@ -18,7 +18,8 @@ public partial class App : Application {
     internal Snapshot Last=new([],0,0,0);
     DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(500)};
     long nextSync,nextWatch,nextSample;
-    bool sampling;
+    bool sampling,watching;
+    string alerted="";
     public App(){
         InitializeComponent();
         UnhandledException+=(_,e)=>{
@@ -45,9 +46,18 @@ public partial class App : Application {
         if(t>nextWatch&&!Busy){
             nextWatch=t+8000;
             if(State.Online!=Engine.ClashUp()||State.Old!=Engine.OldUp())nextSync=0;
+            else if(t<nextSync&&State.Ready&&Options.Guard&&!watching)Watch();
         }
         if(t>=nextSync&&!Busy)Run();
         if(t>=nextSample)Sample();
+    }
+    async void Watch(){
+        watching=true;
+        var before=State;
+        try{
+            if(await Task.Run(()=>Engine.Changed(before))&&before==State&&!Busy&&!Quitting)Run("watch");
+        }catch{nextSync=0;}
+        finally{watching=false;}
     }
     void Action(int id){
         if(Quitting)return;
@@ -55,13 +65,21 @@ public partial class App : Application {
         if(id==1)Open(0);if(id==2)Open(5);if(id==3)Quit();
     }
     internal void Open(int page){panel?.HidePanel();main.Open(page);}
-    internal void Mask(){Options.Private=!Options.Private;if(!Program.Preview)Options.Store();Paint();}
+    internal void Picker(){panel?.HidePanel();main.Picker();}
+    internal void Mask(){if(Busy)return;Options.Private=!Options.Private;if(!Program.Preview)Options.Store();Paint();}
     void Paint(){if(main.VisibleNow)main.Paint();if(panel?.VisibleNow==true)panel.Paint();}
     internal async void Run(string action="",string value=""){
         if(Quitting||Busy||Program.Preview)return;
         Busy=true;notice="";if(main.VisibleNow)main.Status();if(panel?.VisibleNow==true)panel.Paint();
         try{
-            if(action=="pause"){
+            if(action=="budget"){
+                int budget=int.Parse(value);
+                Ensure(budget is >=0 and <=1024,"请输入 0 至 1024 之间的整数。");
+                Options.Budget=budget;Options.Store();
+                if(budget==0)await Task.Run(Engine.Release);
+            }else if(action=="guard"){
+                Options.Guard=value=="on";Options.Store();Engine.Guard.Reset();
+            }else if(action=="pause"){
                 if(!Options.Paused)await Task.Run(Engine.Release);
                 Options.Paused=!Options.Paused;Options.Store();
             }else if(action=="restore")await Task.Run(()=>Engine.Restore(false));
@@ -76,7 +94,9 @@ public partial class App : Application {
             if((action is "tun" or "proxy")&&!Quitting)State=await Task.Run(()=>Engine.Refresh());
         }
         finally{
-            Busy=false;nextSync=Environment.TickCount64+(State.Online?60000:15000);
+            Busy=false;nextSync=Environment.TickCount64+(State.Pending&&State.Warning==""?3000:State.Ready?60000:15000);
+            if(State.Warning!=""&&State.Warning!=alerted&&!Quitting)Tray.Warn();
+            alerted=State.Warning;
             if(!Quitting)Paint();
         }
     }
@@ -107,13 +127,26 @@ public partial class App : Application {
     }
     async void Preview(){
         try{
-            var plan=new Plan();plan.Sources.Add("示例",2);plan.Members[Prefix+"日本"]=["东京 01","东京 02"];
-            foreach(var n in plan.Members[Prefix+"日本"])plan.Nodes[n]=new();
+            var plan=new Plan();plan.Sources.Add("示例机场",12);plan.Sources.Add("示例订阅",12);
+            foreach(var area in new[]{"日本","新加坡","香港","美国"}){
+                var nodes=Enumerable.Range(1,6).Select(i=>$"[{(i%2==0?"示例机场":"示例订阅")}] {area}高速 {i:00} · BGP").ToArray();
+                plan.Members[Prefix+area]=nodes;
+                foreach(var n in nodes){plan.Nodes[n]=new();plan.AreaOf[n]=area;plan.SourceOf[n]=n.Split(']')[0][1..];}
+            }
+            foreach(string group in new[]{All,Fast,Manual})plan.Members[group]=plan.Nodes.Keys.ToArray();
             State=new(){Region=Prefix+"日本",Node="[示例机场] 日本高速 04 · BGP",Ready=true,Installed=true,Managed=true,Mode="rule",
-                Online=true,Proxy=true,Tun=true,Version="v1.19.35",Status="运行正常",Plan=plan,Total=2,Live=2,
+                Online=true,Proxy=true,Tun=true,Version="v1.19.35",Status="综合优选中",Plan=plan,Total=6,Live=5,Used=8,Downloaded=8032233,
+                Reason="当前节点综合分最高。",ProbeStatus="本轮采样 4 条",
                 Info=JsonNode.Parse("""{"ip":"203.0.113.18","time":"20:36:05","risk":{"risk_score":5,"is_datacenter":true},"location":{"country_code":"JP","city":"东京","timezone":"Asia/Tokyo"},"isp":{"isp":"Example","asn":"AS65535","org":"Example Networks"}}""")!.AsObject()};
-            var score=new Score(State.Node,68,2,44,86.5,new Sample(DateTimeOffset.Now.ToUnixTimeSeconds(),32.8,0,""));
-            State.Health[State.Node]=score;State.Scores.Add(score);
+            var demo=new History();int iNode=0;
+            foreach(var n in plan.Members[State.Region].OrderBy(n=>n!=State.Node).Take(5)){
+                State.Health[n]=new(n,68+iNode*11,2+iNode,44-iNode*2);
+                if(iNode<4)demo.Tests[n]=new(History.Now-60,32.8-iNode*5,.1*iNode,"");
+                iNode++;
+            }
+            State.Samples=demo.Tests;State.Ranked=State.Scores=demo.Rank(State.Health.Values);
+            State.Candidates=State.Health.Keys.ToArray();State.Backups=State.Candidates.Skip(1).Take(2).ToArray();
+            State.Changes=[new(History.Now,State.Region,State.Backups[0],State.Node,State.Reason)];
             var rows=new[]{"msedge.exe","chrome.exe","Telegram.exe","Steam.exe","Discord.exe","其他应用"}.Select((name,i)=>new Flow(name,"example.com","TCP",i%2==0?"东京":"DIRECT",200,10,524288/(i+1),51876/(i+1),i%2==0)).ToList();
             rows.Add(new("msedge.exe","example.org","TCP","DIRECT",200,10,0,0,false));
             Last=new(rows,20,1048576*8.62,333824);
@@ -124,8 +157,16 @@ public partial class App : Application {
             panel.TestHover();await Task.Delay(250);await Capture(panel.Surface,"hover");
             panel.TestPage("apps",false);await Task.Delay(380);panel.Traffic(Last);await Capture(panel.Surface,"connections");
             panel.TestPage("modes");panel.TestPage("regions");panel.HidePanel();
-            foreach(int index in new[]{1,2,3,4,5}){Open(index);await Task.Delay(120);}
+            foreach(int index in new[]{1,2,3,4,5}){
+                Open(index);await Task.Delay(280);
+                if(index==2||index==3)await Capture(main.Surface,index==2?"regions":"scores");
+            }
             await Capture(main.Surface,"settings");
+            State.Warning="系统代理：开启 → 关闭";State.Pending=true;State.Proxy=false;State.Managed=false;
+            State.Status="网络设置有变化，请在运行总览确认";State.Reason=State.ProbeStatus="";
+            Open(0);await Task.Delay(320);await Capture(main.Surface,"guard");
+            State.Warning="";State.Pending=false;State.Status="综合优选中";
+            Open(2);await main.CheckNarrow();await Capture(main.Surface,"narrow");
         }catch(Exception ex){File.WriteAllText(Path.Combine(AppContext.BaseDirectory,"preview-error.txt"),ex.ToString());Environment.ExitCode=1;}
         Quit();
     }

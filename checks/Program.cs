@@ -1,8 +1,8 @@
 using VergeQuality4;
 using static VergeQuality4.Data;
 Console.OutputEncoding=Encoding.UTF8;
-var pref=Yaml(Path.Combine(DefaultRoot,"verge.yaml"));
 var exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Clash Verge","verge-mihomo.exe");
+if(!args.Contains("--isolated")){
 var real=Yaml(Path.Combine(DefaultRoot,"clash-verge.yaml"));
 if(args.Contains("--inspect-switches")){
     var view=new View{Install=Path.GetDirectoryName(exe)!,Root=DefaultRoot};
@@ -20,10 +20,11 @@ if(args.Contains("--inspect-switches")){
 using(var api=new Api(real)){
     var rt=await api.Call("/configs");var groups=await api.Groups();var providers=await api.Providers();
     var plan=new Plan(DefaultRoot);
-    Console.WriteLine($"READ ONLY: live groups {groups.Count}, {plan.Sources.Count} sources / {plan.Nodes.Count} nodes / {plan.Members.Count} regions, health {History.Health(providers,groups).Count}");
+    Console.WriteLine($"READ ONLY: live groups {groups.Count}, {plan.Sources.Count} sources / {plan.Nodes.Count} nodes / {plan.AreaCount} regions, health {History.Health(providers,groups).Count}");
+    Ensure(plan.Members[All].Length==plan.Nodes.Count,"incomplete full pool");
     var b=File.ReadAllBytes(Engine.Script(DefaultRoot));if(Encoding.UTF8.GetString(b).Contains("VergeQuality 2"))Console.WriteLine("3.0 backup: "+Engine.LegacyOriginal(DefaultRoot,b).Length);
     var mon=new MonitorData();var snap=await mon.Read(api,true);Console.WriteLine($"Flows {snap.Count}, recognized {snap.Flows.Count(f=>f.App!="未识别应用")}");
-    var info=await new ExitLookup().Get(api,rt,false);Console.WriteLine("IP lookup: "+(info.Text("ip")!=""));
+    if(args.Contains("--ip")){var info=await new ExitLookup().Get(api,rt,false);Console.WriteLine("IP lookup: "+(info.Text("ip")!=""));}
     foreach(bool file in new[]{false,true}){
         var merged=plan.Merge(real,rt,file);
         var ps=new ProcessStartInfo(exe){UseShellExecute=false,RedirectStandardOutput=true,RedirectStandardError=true,RedirectStandardInput=true,StandardInputEncoding=new UTF8Encoding(false),StandardOutputEncoding=Encoding.UTF8};
@@ -37,6 +38,13 @@ using(var api=new Api(real)){
         }
     }
     Console.WriteLine("Both configs passed Mihomo -t");
+}
+}
+Regression();
+foreach(int length in new[]{0,71039,1048576,1048577}){
+    int count=0;
+    bool valid=await Speed.ReadPayload(new MemoryStream(new byte[length]),bytes=>count+=bytes,default);
+    Ensure(valid==(length>=1048576)&&count==Math.Min(1048576,length),"payload accounting");
 }
 var tmp=Directory.CreateTempSubdirectory("vq4-test-").FullName;Home=Path.Combine(tmp,"data");var root=Path.Combine(tmp,"verge");
 Engine.TestCore=exe;Engine.TestMode=true;
@@ -62,7 +70,45 @@ try{
         var v=await e.Refresh(a,val);Console.WriteLine($"{a}: {v.Status} {v.Ready} {v.Plan?.Nodes.Count}");
         Ensure(v.Ready,"not ready");return v;
     }
-    await Test();var api=e.Pipe!;Populate(3);await Test();
+    await Test();var api=e.Pipe!;
+    await Upgrade(api,e,doc,root,orig);
+    Populate(3);await Test();
+    var full=await Test("region",All);
+    var plan=full.Plan!;
+    var all=plan.Members[All];Ensure(all.Length==3&&all.Distinct().Count()==3&&plan.AreaCount==2,"duplicate/missing nodes");
+    Ensure(full.Total==3&&full.Region==All&&plan.Matches(await api.Groups(),await api.Providers()),"full pool mismatch");
+    Ensure(!await api.CheckNode(plan,all[0]),"loopback test should fail");
+    Ensure((await Test("pick",all[1])).Node==all[1],"manual");
+    Ensure((await Test("region",Fast)).Total==3,"fast");
+    var restoredCfg=plan.Merge(doc,await api.Call("/configs"),true);
+    File.WriteAllText(Path.Combine(root,"clash-verge.yaml"),restoredCfg.ToJsonString());
+    foreach(bool paused in new[]{true,false}){
+        e.Settings.Paused=paused;
+        await e.Restore(false);
+        Ensure(e.Settings.Disabled&&!e.Settings.Paused&&!(await e.Refresh()).Ready,"bad restore state");
+        e.Settings.Paused=paused; // Simulate a pre-4.1 saved option.
+        await Test("install");
+        Ensure(!e.Settings.Paused&&!e.Settings.Disabled&&e.Settings.RestoredConfig=="","resume failed");
+    }
+    File.WriteAllText(Path.Combine(root,"clash-verge.yaml"),doc.ToJsonString());
+    await Test("region",All);
+    await api.Choose(All,all[0]);
+    Ensure((await Test()).ManualPin,"unset manual protection");
+    Ensure(!(await Test("unpin",All+"\n"+all[0])).ManualPin,"unpin");
+    await e.Switches.Change(api,"mode","global");
+    Ensure((await Test()).Pending,"external change");
+    await Task.Delay(2600);
+    var warned=await Test();Ensure(warned.Warning.Contains("模式"),"missing alert");
+    Ensure((await Test("revert",warned.Warning)).Mode=="rule","restore protection");
+    await api.Choose(Menu,Fast);
+    Ensure((await Test()).Pending,"external area");
+    await Task.Delay(2600);
+    warned=await Test();
+    Ensure(!(await Test("accept",warned.Warning)).Pending,"accept protection");
+    await Test("region",All);
+    await Failover(api,e,plan,all,doc);
+    await api.Apply(plan.Merge(doc,await api.Call("/configs")));
+    Console.WriteLine("4.1 PASS: full groups, manual choice, release, stale configuration, re-enable, guard, failover");
     var v=await Test("region",Prefix+"芬兰");Ensure(v.Region==Prefix+"芬兰","region failed");
     Populate(2);await Test();var g=await api.Groups();Ensure(g[Prefix+"芬兰"]==null,"stale region");
     string jp=Prefix+"日本";var n=g[jp].Strings("all");await api.Choose(jp,n[0]);e.History.Owned[jp]=n[0];await e.Release();
@@ -88,3 +134,99 @@ try{
     Ensure(History.Winner(ranks,"A")=="B","rank failed");
     Console.WriteLine("PASS: deployment, add/delete/empty, switch, scoring, profiles, release, manual pin, mode changes, uninstall, custom and edited JS");
 }finally{Speed.Stop(core);Directory.Delete(tmp,true);}
+
+static void Regression(){
+    int total=0;
+    foreach(var (name,expected,count,ai) in new[]{("🇺🇸 美国","美国",12,12),("🇯🇵 日本","日本",19,16),("🇰🇷 韩国","韩国",11,8),
+        ("🇸🇬 新加坡","新加坡",11,8),("香港","香港",8,0),("其他","其他",11,0)})
+        for(int i=0;i<count;i++){
+            Ensure(Plan.Region(name+"移动专用|2倍率|"+(i<ai?"Ai视频网页|":"")+i)==expected,"misclassified");total++;
+        }
+    Ensure(total==72&&Plan.Region("🇦🇮 AI")=="安圭拉"&&Plan.Region("US|Ai视频")=="美国"&&Plan.Region("Ai视频")=="其他","AI");
+    var h=new History();var now=History.Now;
+    var live=Enumerable.Range(0,72).Select(i=>new Score("N"+i,40,1,55-i*.5)).ToList();
+    var pool=h.Shortlist(live,"N70");Ensure(pool.Length==10&&pool.Contains("N70"),"shortlist");
+    var picks=h.Picks(pool,"N70",32);
+    Ensure(picks.Length==4&&picks.Contains("N70")&&picks.Any(pool.Skip(8).Contains),"rotation");
+    h.Used=31;Ensure(h.Picks(pool,"N70",32).Length==1&&h.Picks(pool,"N70",0).Length==0,"quota");
+    foreach(var (gap,loss,win) in new (double,double?,string)[]{(4,null,"B"),(4,.29,"A"),(4,.3,"B"),(4.01,.01,"B")})
+        Ensure(History.Winner([new("B",20,2,40,80,new(now,10,0,"")),new("A",22,2,40,80-gap,new(now,9,loss,""))],"A")==win,"boundary");
+    h.Tests["N0"]=new(now,10,null,"");h.Tests["N1"]=new(now-43201,10,.1,"");h.Tests["N2"]=new(now,0,.1,"");
+    Ensure(h.Rank(live).Single().Node=="N0","ranking");
+    var guard=new Protection();var a=new ControlState(false,true,"rule","Main",Menu,All);
+    Ensure(!guard.Observe(a,"",0)&&!guard.Observe(a with{Proxy=true},"proxy",1),"own switch");
+    Ensure(guard.Observe(a,"",2)&&guard.Warning==""&&!guard.Observe(a with{Proxy=true},"",1500),"transient");
+    Console.WriteLine("PASS: 72 names, top 10, shared limit, rotation, score boundaries, guard debounce");
+}
+static async Task Failover(Api api,Engine e,Plan plan,string[] names,JsonObject doc){
+    // Mihomo ignores a fixed node when it is marked dead. Provide a local 204 endpoint
+    // for the isolated group's own health state; inject the assistant's faults separately.
+    using var listener=new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback,0);
+    listener.Start();
+    var local="http://"+listener.LocalEndpoint+"/health";
+    using var stop=new CancellationTokenSource(TimeSpan.FromSeconds(30));
+    async Task Serve(){
+        try{
+            while(!stop.IsCancellationRequested){
+                using var client=await listener.AcceptTcpClientAsync(stop.Token);
+                using var stream=client.GetStream();
+                using var input=new StreamReader(stream,leaveOpen:true);
+                while(await input.ReadLineAsync(stop.Token) is {Length:>0}){}
+                await Task.Delay(12,stop.Token);
+                await stream.WriteAsync("HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"u8.ToArray(),stop.Token);
+            }
+        }catch(OperationCanceledException){}
+    }
+    var server=Serve();
+    var cfg=plan.Merge(doc,await api.Call("/configs"));
+    foreach(var p in cfg["proxy-providers"]!.AsObject()){
+        p.Value!["health-check"]!["url"]=local;
+        foreach(var node in p.Value.List("payload"))node!["type"]="direct";
+    }
+    foreach(var group in cfg.List("proxy-groups"))if(group.Text("type")=="url-test")group!["url"]=local;
+    await api.Apply(cfg);await Task.Delay(800);
+    await api.Choose(Menu,All);await api.Choose("出口",Menu);
+    string a=names[0],b=names[1],c=names[2];
+    Ensure(await api.CheckNode(plan,b,local),"health endpoint");
+    e.HasNetwork=()=>true;
+    async Task<View> Run(Func<string,bool> test){
+        await api.Choose(All,a);e.History.Owned[All]=a;e.History.Cooldown.Clear();
+        var view=new View{Main="出口",Mode="rule",Plan=plan,Region=All,Pin=a,Node=a,Proxy=Gateways.ProxyOn(),
+            Health=new(){{b,new(b,20,1,44)},{c,new(c,25,1,40)}}};
+        e.TestDelay=n=>Task.FromResult(test(n));
+        await e.Optimize(api,view,new(),names,default);return view;
+    }
+    int calls=0;
+    Ensure((await Run(_=>++calls>1)).Pin==a&&calls==2,"transient failure");
+    e.HasNetwork=()=>false;
+    Ensure((await Run(_=>throw new Exception("offline probe"))).Pin==a,"local outage");
+    e.HasNetwork=()=>true;
+    Ensure((await Run(n=>n==b)).Pin==b,"failover");
+    int tries=0;
+    Ensure((await Run(n=>n==b?++tries==1:n==c)).Pin==c,"second backup");
+    tries=0;int first=0;
+    Ensure((await Run(n=>n==a?++first>=4:n==b&&++tries==1)).Pin==a,"rollback");
+    await e.Release();e.TestDelay=null;stop.Cancel();await server;
+}
+static async Task Upgrade(Api api,Engine engine,JsonObject doc,string root,string original){
+    var plan=new Plan(root);string jp=Prefix+"日本";
+    var cfg=plan.Merge(doc,await api.Call("/configs"));
+    var list=cfg.List("proxy-groups");
+    foreach(var x in list.ToArray()){
+        if(!IsArea(x.Text("name")))list.Remove(x);
+        if(x.Text("name")==Menu)x!["proxies"]=ArrayOf([jp]);
+    }
+    File.WriteAllText(Path.Combine(root,"clash-verge.yaml"),cfg.ToJsonString());
+    await api.Apply(cfg);await api.Choose("出口",Menu);await api.Choose(Menu,jp);
+    var choice=plan.Members[jp][1];await api.Choose(jp,choice);
+    var legacy=Encoding.UTF8.GetBytes(Sign+"\n// version 4.0.2 fixture\n");
+    Write(Engine.Script(root),legacy);
+    Save("managed.json",Engine.Record()! with{LastHash=Hash(legacy)});
+    engine.Guard.Reset();
+    var active=await engine.Refresh();
+    var groups=await api.Groups();
+    Ensure(active.Ready&&active.ManualPin&&active.Region==jp&&groups[jp].Text("fixed")==choice&&
+        groups.ContainsKey(All)&&File.ReadAllText(FileAt("original.js"))==original,"upgrade protection");
+    File.WriteAllText(Path.Combine(root,"clash-verge.yaml"),doc.ToJsonString());
+    Console.WriteLine("PASS: upgrade retains original backup, selected region and manual pin");
+}

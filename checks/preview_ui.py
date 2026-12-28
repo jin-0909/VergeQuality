@@ -6,7 +6,7 @@ from PIL import Image
 project = pathlib.Path(__file__).resolve().parents[1] / "v4"
 output = project / "bin/Release/net10.0-windows10.0.26100.0/win-x64"
 subprocess.run([str(output/"VergeQuality4.exe"),"--preview"],check=True,timeout=18)
-for key in ("quick","hover","connections","settings","overview"):
+for key in ("quick","hover","connections","settings","overview","regions","scores","guard","narrow"):
     im = Image.open(output/(key+'.png')).convert('RGBA')
     bg = Image.new('RGBA',im.size,(242,245,248,255))
     bg.alpha_composite(im)

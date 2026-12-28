@@ -7,6 +7,9 @@ internal sealed class Options
     public bool Private{get;set;}
     public bool Paused{get;set;}
     public bool Disabled{get;set;}
+    public bool Guard{get;set;}=true;
+    public int Budget{get;set;}=32;
+    public string RestoredConfig{get;set;}="";
     public void Store()=>Save("options.json",this);
     const string Run=@"Software\Microsoft\Windows\CurrentVersion\Run";
     public static int Startup()
@@ -31,9 +34,16 @@ internal sealed class View
     public Plan? Plan;
     public Dictionary<string,Score> Health=new();
     public List<Score> Scores=new();
+    public List<Score> Ranked=new();
+    public Dictionary<string,Sample> Samples=new();
+    public ChangeLog[] Changes=[];
+    public string[] Candidates=[],Backups=[];
+    public string Reason="",ProbeStatus="",Pin="",Warning="";
+    public bool ManualPin,Pending;
+    public long Downloaded;
     public DateTime Updated=DateTime.Now;
 }
-internal sealed class Engine
+internal sealed partial class Engine
 {
     public Options Settings=Load<Options>("options.json");
     public History History=Load<History>("scores.json");
@@ -99,16 +109,25 @@ internal sealed class Engine
     {
         await Lock.WaitAsync();
         var v=new View();
-        try{await Sync(v,action,value);return v;}
+        try{
+            Settings.Budget=Math.Clamp(Settings.Budget,0,1024);
+            History.Calendar();
+            await Sync(v,action,value);
+            return v;
+        }
         catch(Exception ex){v.Status=Message(ex);v.Ready=false;return v;}
-        finally{v.Updated=DateTime.Now;Lock.Release();}
+        finally{
+            v.Used=History.Used;v.Downloaded=History.Downloaded;v.Changes=History.Changes.ToArray();
+            v.Samples=new(History.Tests);v.Ranked=History.Rank(v.Health.Values);
+            v.Updated=DateTime.Now;Lock.Release();
+        }
     }
     async Task Sync(View v,string action,string value)
     {
         var ct=Lifetime.Token;ct.ThrowIfCancellationRequested();
         var record=Record();v.Installed=record!=null;
         Discover(v,record);
-        if(!ClashUp()){Pipe=null;return;}
+        if(!ClashUp()){Pipe=null;Guard.Reset();return;}
         var cfg=Yaml(Config(v.Root));var api=new Api(cfg);
         if(Pipe?.Name==api.Name){api.Dispose();api=Pipe;}else Pipe=api;
         var rt=await api.Call("/configs");var version=await api.Call("/version");
@@ -128,7 +147,7 @@ internal sealed class Engine
         if(v.Old)tip="3.0 正在运行，当前只读。请从旧版托盘退出后再接管。";
         else if(conflict)tip="全局脚本已由其他程序修改，已停止管理。可在设置中解除关联。";
         else if(Settings.Disabled&&action!="install")tip="自动部署已停用，可在设置中重新启用。";
-        else if(Settings.Paused)tip="已暂停综合优选，内核独立运行。";
+        else if(Settings.Paused&&!(action=="install"&&Settings.Disabled))tip="已暂停综合优选，内核独立运行。";
         else if(v.Custom&&!(action=="install"&&value==digest))tip=legacy?"发现 3.0 脚本，请到设置确认接管。":"发现自定义脚本，请到设置确认是否备份替换。";
         else if(!plan.Valid)tip="请选择含 proxies 节点列表的远程订阅。";
         if(!v.Old&&record!=null&&!conflict&&!Settings.Disabled&&!Settings.Paused&&plan.Nodes.Count==0&&plan.Skipped.Count==0&&
@@ -147,12 +166,13 @@ internal sealed class Engine
         }
         if(tip!=null)
         {
-            v.Status=tip;Describe(v,groups,providers);v.Info=await Lookup.Get(api,rt,action=="refresh");return;
+            Guard.Reset();v.Status=tip;Describe(v,groups,providers);v.Info=await Lookup.Get(api,rt,action=="refresh");return;
         }
         if(record==null)
         {
             Ensure(!old.StartsWith(Sign),"缺少 4.0 安装记录，请先检查全局脚本备份。");
-            Ensure(legacy||(!groups.ContainsKey(Menu)&&!providers.Any(p=>Plan.ManagedKey(p.Key))&&!cfg.List("proxy-groups").Any(g=>g.Text("name")==Menu)),"发现冲突的策略组，请先在 Clash 重新应用订阅。");
+            var known=Settings.Disabled&&Settings.RestoredConfig==Hash(cfg.ToJsonString());
+            Ensure(legacy||(!groups.ContainsKey(Menu)&&!providers.Any(p=>Plan.ManagedKey(p.Key))&&(known||!cfg.List("proxy-groups").Any(g=>g.Text("name")==Menu))),"发现冲突的策略组，请先在 Clash 重新应用订阅。");
             if(legacy&&!TestMode){
                 using var key=Registry.CurrentUser.OpenSubKey(@"Software\Microsoft\Windows\CurrentVersion\Run");
                 Ensure(key?.GetValue("VergeQualityDesktop")==null,"请先把 3.0 的启动方式改为手动并退出。");
@@ -183,6 +203,11 @@ internal sealed class Engine
                     Ensure(plan.Matches(fresh,providers),"分组与订阅不一致，已撤回本轮修改。");
                     if(plan.Members.ContainsKey(region)&&fresh[Menu].Text("now")!=region)await api.Choose(Menu,region);
                     foreach(var m in plan.Members){
+                        if(m.Key==Manual){
+                            var picked=groups[Manual].Text("now");
+                            if(m.Value.Contains(picked)&&fresh[Manual].Text("now")!=picked)await api.Choose(Manual,picked);
+                            continue;
+                        }
                         var pin=groups[m.Key].Text("fixed");
                         if(pin!=""&&m.Value.Contains(pin)&&fresh[m.Key].Text("fixed")!=pin)await api.Choose(m.Key,pin);
                     }
@@ -198,38 +223,53 @@ internal sealed class Engine
             }
         }
         if(record!.Pending!="")Record(record with{LastHash=Hash(desired),Pending=""});
-        if(Settings.Disabled){Settings.Disabled=false;Settings.Store();}
+        if(Settings.Disabled){Settings.Paused=Settings.Disabled=false;Settings.RestoredConfig="";Settings.Store();}
         v.Installed=true;v.Custom=false;v.Ready=true;
-        if(action=="region"){
-            Ensure(v.Mode=="rule"&&plan.Members.ContainsKey(value)&&groups[Menu].Strings("all").Contains(value),"请在规则模式选择有效地区。");
-            await api.Choose(Menu,value);await api.Choose(main,Menu);groups=await api.Groups();
+        var previous=groups[main].Text("now")==Menu?groups[groups[Menu].Text("now")].Text("now"):groups[main].Text("now");
+        if(action is "region" or "pick"){
+            var target=action=="pick"?Manual:value;
+            Ensure(v.Mode=="rule"&&plan.Members.ContainsKey(target)&&groups[Menu].Strings("all").Contains(target),"请在规则模式选择有效地区。");
+            if(action=="pick"){
+                Ensure(plan.Nodes.ContainsKey(value),"节点已移除，请刷新。");
+                await api.Choose(Manual,value);
+            }
+            await api.Choose(Menu,target);await api.Choose(main,Menu);groups=await api.Groups();
+            Ensure(groups[main].Text("now")==Menu&&groups[Menu].Text("now")==target&&
+                (action!="pick"||groups[Manual].Text("now")==value),"选择未生效，请刷新。");
+            History.Log(target,previous,groups[target].Text("now"),action=="pick"?"手动选定节点":"手动切换范围");
         }
-        if(History.Active!=plan.Active&&History.UsingMenu&&groups[main].Text("now")!=Menu){
+        bool profileChanged=History.Active!=plan.Active;
+        if(profileChanged&&History.UsingMenu&&groups[main].Text("now")!=Menu){
             if(plan.Members.ContainsKey(History.Region))await api.Choose(Menu,History.Region);
             await api.Choose(main,Menu);groups=await api.Groups();
+        }
+        if(profileChanged||!Settings.Guard)Guard.Reset();
+        if(action is "accept" or "revert"){
+            await ResolveChange(api,v,groups,action=="revert",value);
+            rt=await api.Call("/configs");groups=await api.Groups();
+            v.Mode=rt.Text("mode");v.Tun=rt["tun"].Flag("enable");v.Proxy=Gateways.ProxyOn();
+        }
+        if(action=="unpin"){
+            string area=groups[Menu].Text("now");
+            Ensure(v.Mode=="rule"&&groups[main].Text("now")==Menu&&area!=Manual&&groups[area].Text("fixed")!=""&&
+                value==area+"\n"+groups[area].Text("fixed"),"固定已变化，请重新确认。");
+            await api.Choose(area,null);History.Owned.Remove(area);
+            groups=await api.Groups();Ensure(groups[area].Text("fixed")=="","未解除固定，请重试。");
+            History.Log(area,previous,groups[area].Text("now"),"用户确认解除固定");
         }
         History.Clean(plan);History.Active=plan.Active;History.UsingMenu=groups[main].Text("now")==Menu;
         History.Region=groups[Menu].Text("now");History.Store();
         Describe(v,groups,providers);
+        if(Settings.Guard&&Guard.Observe(ControlState.Read(v,groups),action)){
+            v.Pending=true;v.Warning=Guard.Warning;
+            v.Status=v.Warning==""?"正在确认外部设置变化…":"网络设置有变化，请在运行总览确认";
+            return;
+        }
         if(v.Mode!="rule"||!History.UsingMenu)v.Status="当前为其他策略，综合优选待机。";
         else if(v.Region!=""&&plan.Members.TryGetValue(v.Region,out var names)){
-            string pin=groups[v.Region].Text("fixed");
-            if(pin!=""&&pin!=History.Owned.GetValueOrDefault(v.Region))v.Status="节点已手动固定，尊重当前选择。";
-            else if(v.Live==0)v.Status="等待内核健康检查";
-            else{
-                var live=names.Where(v.Health.ContainsKey).Select(n=>v.Health[n]).ToList();
-                await History.Probe(plan,v.Region,v.Node,live,v.Core,cfg,ct);
-                v.Scores=History.Rank(live);v.Used=History.Used;
-                var best=History.Winner(v.Scores,v.Node);var fresh=await api.Groups();ct.ThrowIfCancellationRequested();
-                Ensure(fresh[main].Text("now")==Menu&&fresh[Menu].Text("now")==v.Region&&fresh[v.Region].Text("fixed")==pin&&
-                    fresh[v.Region].Strings("all").SequenceEqual(groups[v.Region].Strings("all"))&&(await api.Call("/configs")).Text("mode")=="rule","检测时线路发生变化，稍后重试。");
-                if(best!=null&&best!=pin){await api.Choose(v.Region,best);History.Owned[v.Region]=best;}
-                else if(best==null&&pin!=""){await api.Choose(v.Region,null);History.Owned.Remove(v.Region);}
-                History.Store();v.Node=(await api.Groups())[v.Region].Text("now");
-                v.Managed=best!=null;v.Status=best!=null?"运行正常":"内核延迟优选中";
-            }
+            await Optimize(api,v,cfg,names,ct);
         }
-        v.Info=await Lookup.Get(api,rt,action is "refresh" or "region");
+        v.Info=await Lookup.Get(api,rt,action is "refresh" or "region" or "pick");
     }
     void ImportBudget(string root,JsonObject groups)
     {
@@ -247,12 +287,15 @@ internal sealed class Engine
         v.Node=v.Region==""?active:groups[v.Region].Text("now");v.Used=History.Used;
         v.Health=History.Health(providers,groups);
         if(v.Plan!.Members.TryGetValue(v.Region,out var members)){
+            v.Pin=groups[v.Region].Text("fixed");
+            v.ManualPin=v.Pin!=""&&v.Pin!=History.Owned.GetValueOrDefault(v.Region);
             var live=members.Where(v.Health.ContainsKey).Select(n=>v.Health[n]).ToList();
             v.Total=members.Length;v.Live=live.Count;v.Scores=History.Rank(live);
         }
     }
     public async Task Release()
     {
+        Guard.Reset();
         if(History.Owned.Count==0||Record() is not Manifest record||!ClashUp())return;
         using var api=new Api(Yaml(Config(record.Root)));
         var groups=await api.Groups();
@@ -285,13 +328,14 @@ internal sealed class Engine
                             await api.Choose(main,candidates.Contains(record.Previous)?record.Previous:candidates[0]);
                         await api.Apply(clean);
                         Ensure(!(await api.Groups()).ContainsKey(Menu),"内核还未完成还原，请重试。");
+                        Settings.RestoredConfig=Hash(cfg.ToJsonString());
                     }
                 }
                 Ensure(Hash(File.ReadAllBytes(path))==hash,"还原期间脚本发生变化，已停止。");Write(path,backup);
             }
             File.Delete(FileAt("managed.json"));File.Delete(FileAt("original.js"));
         }
-        Settings.Disabled=true;Settings.Store();
+        Guard.Reset();Settings.Paused=false;Settings.Disabled=true;Settings.Store();
         if(uninstall){
             if(!TestMode)Options.Startup(0);
             if(Directory.Exists(Home))Directory.Delete(Home,true);

@@ -51,10 +51,11 @@ internal sealed partial class Quick : Window
         ShowIp.Content=Glyph(hidden?"\uED1A":"\uE7B3",15);
         var delay=v.Health.GetValueOrDefault(v.Node)?.Delay;
         Risk.Text=PlainIp(v)==""?"等待代理出口检测":TypeLabel(v)+"   ·   "+Quality(v)+(delay!=null?$"   ·   {delay:F0} ms":"");
-        CountryText.Text=v.Region==""?"选择地区":CountryName(v.Region);ModeText.Text=ModeName(v.Mode);
+        CountryText.Text=v.Region switch{""=>"选择地区",All=>"全量综合",Fast=>"全量低延迟",Manual=>"全量手动",_=>CountryName(v.Region)};
+        ModeText.Text=ModeName(v.Mode);
         TileState(Country,v.Region!="",can);TileState(Proxy,v.Proxy,app.CanControl);TileState(Tun,v.Tun,app.CanControl);
         TileState(Mode,v.Mode!="direct"&&v.Online,app.CanControl);
-        TileState(Optimize,v.Installed&&!app.Options.Paused,v.Installed&&!app.Busy&&!v.Old);Refresh.IsEnabled=!app.Busy;
+        TileState(Optimize,v.Ready&&!v.Pending&&!v.ManualPin&&v.Region!=Manual&&v.Region!=Fast&&app.Options.Budget!=0&&v.Region!="",v.Installed&&!app.Busy&&!v.Old);Refresh.IsEnabled=!app.Busy;
         Status.Text=app.Message;ToolTipService.SetToolTip(Status,Status.Text);StatusGlyph.Glyph=app.Busy?"\uE895":v.Ready?"\uE73E":"\uE946";
     }
     void PlotSizeChanged(object sender,SizeChangedEventArgs args){
@@ -99,7 +100,7 @@ internal sealed partial class Quick : Window
             void Fill(){
                 result.Children.Clear();
                 foreach(var r in SortedRegions(app.State,search.Text)){
-                    var b=Entry(CountryName(r),RegionDetail(app.State,r),()=>{Navigate("");app.Run("region",r);},app.State.Region==r?"\uE73E":"\uE76C");
+                    var b=Entry(CountryName(r),RegionDetail(app.State,r),()=>{if(r==Manual){app.Picker();return;}Navigate("");app.Run("region",r);},app.State.Region==r?"\uE73E":"\uE76C");
                     result.Children.Add(b);
                 }
             }

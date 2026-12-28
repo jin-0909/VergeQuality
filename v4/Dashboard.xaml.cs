@@ -15,6 +15,13 @@ internal sealed partial class Dashboard:Window
     public bool Detail=>index==1;
     public bool OnlyProxy=>!Detail||only;
     public FrameworkElement Surface=>Shell;
+    internal async Task CheckNarrow(){
+        var dpi=Native.Dpi(this);
+        AppWindow.Resize(new SizeInt32((int)(780*dpi),(int)(620*dpi)));await Task.Delay(360);
+        Nav.IsPaneOpen=true;await Task.Delay(480);
+        var left=Heading.TransformToVisual(Shell).TransformPoint(new Windows.Foundation.Point(0,0)).X;
+        if(left<Nav.OpenPaneLength)throw new InvalidOperationException($"Navigation overlap: {left}");
+    }
     public Dashboard(App host)
     {
         app=host;InitializeComponent();
@@ -25,6 +32,12 @@ internal sealed partial class Dashboard:Window
         var a=DisplayArea.Primary.WorkArea;var d=Native.Dpi(this);
         var w=Math.Min((int)(1050*d),a.Width-32);var h=Math.Min((int)(765*d),a.Height-32);
         AppWindow.MoveAndResize(new RectInt32(a.X+(a.Width-w)/2,a.Y+(a.Height-h)/2,w,h));
+        bool narrow=false;
+        Shell.SizeChanged+=(_,e)=>{
+            bool next=e.NewSize.Width<850;
+            if(narrow!=next){narrow=next;Nav.IsPaneOpen=!narrow;}
+            ContentArea.Padding=next?new Thickness(14,16,10,0):new Thickness(24,20,18,0);
+        };
         Nav.SelectionChanged+=(_,e)=>{
             if(e.SelectedItem is NavigationViewItem item){
                 index=int.Parse(item.Tag.ToString()!);selected="";Heading.Text=item.Content.ToString();Scroll.ChangeView(null,0,null);Paint();
@@ -35,6 +48,7 @@ internal sealed partial class Dashboard:Window
     public void Open(int page){
         var item=page==5?Nav.FooterMenuItems[0]:Nav.MenuItems[page];
         if(Nav.SelectedItem==item)Paint();else Nav.SelectedItem=item;
+        if(app.State.Warning!="")Scroll.ChangeView(null,0,null);
         Native.Show(this);app.Sample();
     }
     void Reload(object s,RoutedEventArgs e)=>app.Run("refresh");
@@ -56,13 +70,24 @@ internal sealed partial class Dashboard:Window
     public void Paint(){
         Body.Children.Clear();connections=null;down=up=total=null;Status();
         var v=app.State;var p=v.Plan;
+        if(v.Warning!=""){
+            Card(Row(H("检测到外部设置变化"),Glyph("\uE7BA")),Txt(v.Warning,14,true,false,true),
+                Note("自动选线暂缓。确认后将继续管理；恢复操作可能短暂影响现有连接。"),
+                Line(Btn("接受变化",()=>app.Run("accept",v.Warning),true),Btn("恢复上次状态",()=>app.Run("revert",v.Warning))));
+        }
+        if(index is 0 or 3&&v.ManualPin&&v.Ready){
+            Card(Row(H("当前组已手动固定"),Btn("解除固定",()=>Unpin(v))),
+                Note(v.Pin+" · 本组暂停下载测速和自动切换，健康检查仍会继续。"));
+        }
         if(index==0){
-            if(!v.Ready||!v.Managed)Card(Row(Note(v.Status),Btn("查看设置",()=>Open(5))));
+            if(!v.Ready||v.Region=="")Card(Row(Note(v.Status),Btn("查看设置",()=>Open(5))));
             var desc=CountryName(v.Region);
             Card(Row(Stack(Txt(desc==""?ModeName(v.Mode):desc+"   ·   "+ModeName(v.Mode),19,true),
                 Txt(v.Node==""?"等待线路数据":v.Node,14,false,true,true)),Btn("切换地区",()=>Open(2),true)),
                 Columns(Stack(Note("订阅来源"),Txt($"{p?.Sources.Count??0}",22,true)),Stack(Note("可选线路"),Txt($"{p?.Nodes.Count??0}",22,true)),
-                    Stack(Note("覆盖地区"),Txt($"{p?.Members.Count??0}",22,true)),Stack(Note("当前地区可用"),Txt($"{v.Live} / {v.Total}",22,true))));
+                    Stack(Note("覆盖地区"),Txt($"{p?.AreaCount??0}",22,true)),Stack(Note("本组可用"),Txt($"{v.Live} / {v.Total}",22,true))));
+            if(v.Region!=""&&!v.Pending)Card(Row(H(v.Region==Manual?"手动选择":v.Region==Fast||app.Options.Budget==0?"低延迟优选":"综合优选"),
+                Btn("评分与记录",()=>Open(3))),Note(Decision(v)));
             Meter();
             var isp=v.Info?["isp"];var risk=v.Info?["risk"];var copy=Btn("复制",()=>{CopyAddress(v);Bottom.Text="已复制出口 IP";});
             copy.IsEnabled=!app.Options.Private&&PlainIp(v)!="";
@@ -73,7 +98,7 @@ internal sealed partial class Dashboard:Window
                 Field(isp.Text("asn"),isp.Text("org")),Field("运营商",isp.Text("isp")),Field("时区",v.Info?["location"].Text("timezone")??""),
                 Note(string.Join("     ",new[]{("机房","is_datacenter"),("移动","is_mobile"),("VPN","is_vpn"),("代理","is_proxy"),("Tor","is_tor")}
                     .Select(k=>k.Item1+" · "+(risk.Text(k.Item2)==""?"未知":risk.Flag(k.Item2)?"命中":"未命中")))),
-                Note("检测线路："+(v.Info.Strings("chain").FirstOrDefault()??"未确认")+"。纯净度为 100 减风险分，仅供参考。"));
+                Note("检测线路："+(v.Info.Strings("chain").FirstOrDefault()??"未确认")+"。IPQuery 风险参考分越低，估计风险越低，不能证明住宅属性。"));
             var proxy=Btn("系统代理 · "+(v.Proxy?"开":"关"),()=>app.Run("proxy",v.Proxy?"off":"on"),v.Proxy);
             var tun=Btn("TUN · "+(v.Tun?"开":"关"),()=>app.Run("tun",v.Tun?"off":"on"),v.Tun);
             var mode=new ComboBox{ItemsSource=new[]{"规则模式","全局模式","直连模式"},SelectedIndex=Array.IndexOf(new[]{"rule","global","direct"},v.Mode)};
@@ -94,22 +119,14 @@ internal sealed partial class Dashboard:Window
             void Draw(){
                 list.Children.Clear();
                 foreach(var region in SortedRegions(v,search.Text)){
-                    var b=Entry(CountryName(region),RegionDetail(v,region),()=>app.Run("region",region),v.Region==region?"\uE73E":"\uE76C");
+                    var b=Entry(CountryName(region),RegionDetail(v,region),()=>{if(region==Manual)Picker();else app.Run("region",region);},v.Region==region?"\uE73E":"\uE76C");
                     b.IsEnabled=v.Ready&&v.Mode=="rule";list.Children.Add(b);
                 }
                 if(list.Children.Count==0)list.Children.Add(Note("暂无匹配的地区。"));
             }
             search.TextChanged+=(_,_)=>Draw();Draw();
         }else if(index==3){
-            Card(Row(H(CountryName(v.Region)+"   近期评分"),Note($"今日下载样本  {v.Used} / 32 MiB")),
-                Note("当前地区约每 3 小时采样最多 4 条线路，优先选择综合分较高的节点。分差在 4 分内时优先保持稳定。"),
-                Note("延迟 30 分   ·   下载 30 分   ·   稳定性 25 分   ·   UDP 回包率 15 分。无回包按不可测处理。"));
-            if(v.Scores.Count==0)Card(Note("暂无近 12 小时的有效样本。请确认已选择地区并等待健康检查。"));
-            foreach(var s in v.Scores){
-                var test=s.Test!;
-                Card(Row(Txt((v.Node==s.Node?"✓   ":"")+s.Node,14,true,false,true),H($"{s.Points:F2} 分")),
-                    Note($"延迟 {s.Delay:F0} ms      抖动 {s.Jitter:F1} ms      下载 {test.Mbps:F2} Mbps      UDP 丢包 {(test.Loss==null?"不可测":test.Loss.Value.ToString("P0"))}      {DateTimeOffset.FromUnixTimeSeconds(test.At).LocalDateTime:HH:mm}"));
-            }
+            Scores(v);
         }else if(index==4){
             Card(H("已导入的远程订阅"),Note("在 Clash Verge 内新增、删除和更新订阅。助手每分钟重新读取，仅使用可解析的 proxies 节点列表。"));
             if(p!=null){
@@ -124,8 +141,9 @@ internal sealed partial class Dashboard:Window
             manage.IsEnabled=!v.Old&&!app.Busy;
             var files=Btn("查看备份",()=>{if(Directory.Exists(Home))Process.Start(new ProcessStartInfo(Home){UseShellExecute=true});});
             files.IsEnabled=Directory.Exists(Home);
-            Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause,restore,files),
+            Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause),Line(restore,files),
                 Note("暂停或正常退出时仅解除助手固定的节点。还原会移除优选分组，恢复安装前脚本并停用自动部署。"));
+            Preferences(v,o);
             var install=Btn("选择目录",()=>Folder(false));var config=Btn("选择目录",()=>Folder(true));
             config.IsEnabled=!v.Installed;
             Card(Row(Stack(H("安装目录"),Note(v.Install==""?"自动识别":v.Install)),install),Row(Stack(H("配置目录"),Note(v.Root==""?"自动识别":v.Root)),config),
@@ -133,9 +151,9 @@ internal sealed partial class Dashboard:Window
             var start=new ComboBox{ItemsSource=new[]{"手动运行","登录后启动","跟随 Clash"},SelectedIndex=Options.Startup(),Width=165};
             start.SelectionChanged+=(_,_)=>{if(!Program.Preview)try{Options.Startup(start.SelectedIndex);Bottom.Text="已保存启动方式";}catch{Bottom.Text="无法写入启动项。";}};
             Card(Row(H("启动方式"),start),Note("登录后启动会收进托盘。跟随 Clash 会在登录后待机，检测到 Clash 启动时开始工作。关闭窗口后仍在托盘运行。"));
-            Card(H("隐私和流量"),Note("IPQuery 通过代理检测出口。健康检查访问 gstatic，短时测速访问 Cloudflare 和 1.1.1.1。每天最多 32 MiB 下载载荷，协议开销和倍率另计。应用和域名统计仅在内存中处理。"),
+            Card(H("隐私和流量"),Note("IPQuery 通过代理检测出口。健康检查访问 gstatic，短时测速访问 Cloudflare 和 1.1.1.1。应用和域名统计仅在内存中处理。"),
                 Btn(o.Private?"显示出口 IP":"隐藏出口 IP",app.Mask));
-            Card(Row(H("Verge 优选   4.0.2"),Line(Btn("卸载",Remove),Btn("退出助手",app.Quit))),Note("适配 Clash Verge Rev 2.6.0。非 Clash Verge 官方应用。"));
+            Card(Row(H("Verge 优选   4.1.0"),Line(Btn("卸载",Remove),Btn("退出助手",app.Quit))),Note("适配 Clash Verge Rev 2.6.0。非 Clash Verge 官方应用。"));
         }
         Traffic(app.Last);
     }
