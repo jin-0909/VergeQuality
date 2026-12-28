@@ -36,7 +36,13 @@ internal sealed class RegionList
             if(list.Children.Count==0)list.Children.Add(Txt("没有匹配的地区。",13,false,true));
         }
         search.TextChanged+=(_,_)=>{query=search.Text;Draw();};Draw();
-        var body=compact?Stack(search,hint,list):Stack(Row(search,hint),list);body.Spacing=9;return body;
+        var body=compact?Stack(search,hint):Stack(Row(search,hint));
+        if(v.Mode=="rule"&&v.Map is {} map){
+            var summary=Txt(map.Impact(),12,false,true,true);
+            summary.MaxLines=compact?2:3;ToolTipService.SetToolTip(summary,map.Impact());
+            body.Children.Add(summary);
+        }
+        body.Children.Add(list);body.Spacing=9;return body;
     }
     StackPanel Nodes(View v,string key,bool compact,Action redraw){
         var p=v.Plan!;

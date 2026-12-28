@@ -20,8 +20,8 @@ internal sealed partial class Dashboard
     static string Stamp(long seconds)=>DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm");
     static string Usage(View v,Options o)=>$"今日共享额度已用 {v.Used} / {o.Budget} MiB   ·   本月实际下载 {v.Downloaded/1048576d:F2} MiB";
     void Preferences(View v,Options o){
-        Card(Row(H("ChatGPT 连接保护"),Toggle(o.ChatGuard,on=>app.SavePolicy(x=>x.ChatGuard=on))),
-            Note("ChatGPT 跟随主线路时，使用中暂缓换线。独立选线请到「应用自定义」。"));
+        Card(Row(H("ChatGPT / OpenCode 连接保护"),Toggle(o.ChatGuard,on=>app.SavePolicy(x=>x.ChatGuard=on))),
+            Note("使用中暂缓主线路自动切换，故障时仍可转移。"));
         Card(Row(H("订阅提醒"),Toggle(o.Notify,on=>app.SavePolicy(x=>x.Notify=on))),
             Note("到期前 14 天、余量偏低或更新异常时提醒。用量来自 Clash 缓存，实际以服务商为准。"),
             Row(H("快捷面板透明效果"),Toggle(o.PanelBlur,on=>app.SavePolicy(x=>x.PanelBlur=on))),

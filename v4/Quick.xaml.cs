@@ -56,13 +56,14 @@ internal sealed partial class Quick : Window
         if(section is "feeds" or "platforms")Navigate(section);
         if(section=="regions"&&!app.Busy)Navigate(section);
         var v=app.State;bool can=v.Ready&&!app.Busy;
-        var loc=Location(v);Place.Text=loc!=""?loc:v.Region!=""?CountryName(v.Region):v.Online?ModeName(v.Mode):"等待连接";
-        Node.Text=v.Node!=""?v.Node:v.Status;ToolTipService.SetToolTip(Node,Node.Text);
+        var loc=Location(v);Place.Text=v.Region!=""?"主线路 · "+CountryName(v.Region):v.Online?ModeName(v.Mode):"等待连接";
+        Node.Text=v.Node!=""?(v.Mode=="rule"?v.Main+" · ":"")+v.Node:v.Status;ToolTipService.SetToolTip(Node,Node.Text);
         ScoreText.Text=v.Scores.FirstOrDefault(s=>s.Node==v.Node) is Score score?$"{score.Points:F1} 分":"";
         var hidden=app.Options.Private;Address.Text=VisibleIp(v,hidden);CopyIp.IsEnabled=!hidden&&PlainIp(v)!="";
         ShowIp.Content=Glyph(hidden?"\uED1A":"\uE7B3",15);
         var delay=v.Health.GetValueOrDefault(v.Node)?.Delay;
-        Risk.Text=PlainIp(v)==""?"等待代理出口检测":TypeLabel(v)+"   ·   "+Quality(v)+(delay!=null?$"   ·   {delay:F0} ms":"");
+        Risk.Text=PlainIp(v)==""?"等待代理出口检测":"IPQuery · "+loc+" · "+Quality(v)+(delay!=null?$" · {delay:F0} ms":"");
+        ToolTipService.SetToolTip(Risk,"仅检测请求 · "+TypeLabel(v));
         CountryText.Text=v.Region switch{""=>"选择地区",All=>"全量综合",Fast=>"全量低延迟",Manual=>"全量手动",_=>CountryName(v.Region)};
         ModeText.Text=ModeName(v.Mode);
         TileState(Country,v.Region!="",can);TileState(Proxy,v.Proxy,app.CanControl);TileState(Tun,v.Tun,app.CanControl);
@@ -117,16 +118,18 @@ internal sealed partial class Quick : Window
             Body.Children.Add(Txt("模式切换作用于运行中的内核。重载配置后以 Clash 设置为准。",12,false,true,true));
         }else if(key=="platforms"){
             SubTitle.Text="应用自定义";
-            Body.Children.Add(Btn("管理平台和进程",()=>app.Open(6),true));
-            Body.Children.Add(Txt($"已设置 {app.Options.Processes.Count} 个进程 · 今日检测 {app.State.ServiceUsed} 次",13,false,true,true));
-            if(app.Options.Platforms.Count==0)Body.Children.Add(Txt("暂未开启平台优选。",13,false,true));
-            foreach(var platform in Platform.Catalog.Where(p=>app.Options.Platforms.Contains(p.Name))){
+            Body.Children.Add(Line(Btn("平台优选",app.Platforms,true),Btn("分流管理",app.ManageRoutes)));
+            var map=app.State.Mode=="rule"?app.State.Map:null;
+            if(map!=null)Body.Children.Add(Txt("主策略 "+map.Main+" · "+(app.State.Region!=""?CountryName(app.State.Region):app.State.Node),13,true,false,true));
+            foreach(var platform in Platform.Catalog.Where(p=>app.Options.Platforms.Contains(p.Name)||p.Name is "ChatGPT" or "GitHub" or "YouTube")){
                 var state=app.State.Services.GetValueOrDefault(platform.Name);
                 var detail=state==null?"等待同步":!state.Active?"等待规则模式":state.Node==""?"暂随主策略":state.Node;
+                if(map!=null&&app.State.Plan!=null)detail="预计 "+map.Summary(platform,app.State.Plan);
                 var entry=Illustrated(Logo(platform),Stack(Row(Txt(platform.Name,14,true),Txt(state?.Manual==true?"已固定":state?.Connected==true?"使用中":"",12,false,true)),
                     Txt(detail,13,false,true,true)));
                 entry.Margin=new Thickness(0,10,0,0);Body.Children.Add(entry);
             }
+            if(map!=null)Body.Children.Add(Txt(map.Impact(),12,false,true,true));
         }else if(key=="feeds"){
             SubTitle.Text="订阅管理";
             Body.Children.Add(Txt("开关仅控制是否参与优选。暂停时在恢复后应用。",12,false,true,true));

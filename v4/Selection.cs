@@ -25,7 +25,8 @@ internal sealed partial class Engine
         var primary=live.Where(s=>!plan.Backup(s.Node)&&!History.Cooldown.ContainsKey(s.Node)).ToList();
         var preferred=primary.Count==0?live:primary;
         var candidates=v.Candidates=History.Shortlist(preferred,v.Node);
-        bool protect=Settings.ChatGuard&&v.Services.GetValueOrDefault("ChatGPT") is not {Active:true,Node.Length:>0}&&(!TestMode||TestChat!=null);
+        bool keep=Settings.ChatGuard&&(!TestMode||TestChat!=null);
+        bool protect=keep&&v.Services.GetValueOrDefault("ChatGPT") is not {Active:true,Node.Length:>0};
         async Task<bool> BusyChat()=>TestActive?.Invoke()??Chat.InUse(await api.Call("/connections"),region);
         async Task<bool> Check(string name){
             ct.ThrowIfCancellationRequested();
@@ -90,9 +91,9 @@ internal sealed partial class Engine
         string? best=History.Winner(ranked,v.Node);
         if(primary.Count>0&&best==null&&live.Any(s=>plan.Backup(s.Node)))
             best=candidates.Contains(pin)?pin:candidates.FirstOrDefault();
-        if(!failure&&protect&&(best??"")!=pin&&await BusyChat()){
+        if(!failure&&keep&&(best??"")!=pin&&await BusyChat()){
             Log.Add(EventKind.保护暂缓);
-            v.Status="ChatGPT 正在使用本组，暂缓自动换线。";return;
+            v.Status="ChatGPT 或 OpenCode 使用中，暂缓换线。";return;
         }
         if(!failure&&best==null){
             if(pin!=""){await SetPin(null);History.Log(region,pin,v.Node,"有效评分已过期，交还内核");}
@@ -126,10 +127,10 @@ internal sealed partial class Engine
                     v.Reason="已暂停本组切换 5 分钟，请检查服务可用性。";
                     History.Log(region,v.Node,v.Node,v.Status);return;
                 }
-                if(!failure&&await BusyChat()){
-                    Log.Add(EventKind.保护暂缓);
-                    v.Status="检测到 ChatGPT 会话，保留当前线路。";return;
-                }
+            }
+            if(!failure&&keep&&await BusyChat()){
+                Log.Add(EventKind.保护暂缓);
+                v.Status="ChatGPT 或 OpenCode 使用中，暂缓换线。";return;
             }
             if(failure){
                 if(await Check(pin)){

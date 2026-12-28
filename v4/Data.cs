@@ -171,6 +171,7 @@ internal sealed class Plan
     public readonly JsonObject Providers=new(),Inline=new();
     public readonly JsonArray Additions=new();
     public readonly Routing Routes=new();
+    internal readonly Dictionary<string,string> Follow=new();
     public string Active="",Script="";
     public bool Valid;
     static string Pattern(IEnumerable<string> names)=>"^(?:"+string.Join('|',names.Select(n=>Regex.Replace(n,@"[\\.^$*+?{}\[\]()|]",m=>"\\"+m.Value)))+")$";
@@ -179,6 +180,7 @@ internal sealed class Plan
     {
         settings??=new();
         var index=Yaml(Path.Combine(root,"profiles.yaml"));Active=index.Text("current");
+        if(settings.Follow.TryGetValue(Active,out var saved))foreach(var pair in saved)Follow.Add(pair.Key,pair.Value);
         Ensure(index.List("items").Any(i=>i.Text("uid")=="Script"&&i.Text("file")=="Script.js"&&i.Text("type")=="script"),"请先在 Clash Verge 初始化全局脚本。");
         var buckets=new Dictionary<string,List<string>>();
         var labels=new HashSet<string>();
@@ -291,7 +293,8 @@ internal sealed class Plan
             if(Routing.Reserved.Contains(n))continue;
             Ensure(!Members.ContainsKey(n),"存在同名地区组，已停止写入。");
             if(g.Text("type")!="select")continue;
-            if(g!["proxies"]!=null||n==main)g["proxies"]=ArrayOf(g.Strings("proxies").Where(x=>x!=Menu).Concat(n==main&&Members.Count>0?[Menu]:Array.Empty<string>()));
+            bool follow=Follow.ContainsKey(n)&&RouteMap.Eligible(n,main);
+            if(g!["proxies"]!=null||n==main||follow)g["proxies"]=ArrayOf(g.Strings("proxies").Where(x=>x!=Menu).Concat((n==main||follow)&&Members.Count>0?[Menu]:Array.Empty<string>()));
         }
         foreach(var a in Additions)groups.Add(a!.DeepClone());
         foreach(var p in file?Providers:Inline)pp[p.Key]=p.Value!.DeepClone();

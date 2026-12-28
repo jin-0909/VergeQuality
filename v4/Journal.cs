@@ -73,7 +73,7 @@ internal sealed class Journal
     internal bool Incomplete {get;private set;}
     internal Func<long> Clock=()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     internal static EventKind Action(string action)=>action switch{
-        "route-on" or "route-off" or "route-auto" or "route-process"=>EventKind.专线设置,"route-test"=>EventKind.专线测试,"route-pick"=>EventKind.专线切换,
+        "group" or "route-on" or "route-off" or "route-auto" or "route-process"=>EventKind.专线设置,"route-test"=>EventKind.专线测试,"route-pick"=>EventKind.专线切换,
         "refresh"=>EventKind.手动刷新,"watch"=>EventKind.监视设置,"policy"=>EventKind.偏好设置,
         "pause"=>EventKind.暂停或恢复,"proxy"=>EventKind.系统代理,"tun"=>EventKind.TUN,"mode"=>EventKind.模式,
         "budget"=>EventKind.测速额度,"guard"=>EventKind.防误触,"revert"=>EventKind.恢复设置,

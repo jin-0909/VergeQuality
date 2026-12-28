@@ -113,7 +113,7 @@ internal sealed class ExitLookup
         return chain.Length>0;
     }
 }
-internal record Flow(string App,string Host,string Network,string Exit,long Down,long Up,double D,double U,bool IsProxy);
+internal record Flow(string App,string Host,string Network,string Exit,long Down,long Up,double D,double U,bool IsProxy,string Rule="",string Path="");
 internal record Snapshot(List<Flow> Flows,int Count,double D,double U);
 internal sealed class MonitorData
 {
@@ -143,7 +143,8 @@ internal sealed class MonitorData
             string exit=chain.FirstOrDefault()??"未知";
             var custom=chain.FirstOrDefault(Routing.Reserved.Contains);
             if(custom!=null)exit=custom["VQ4 · ".Length..]+" · "+exit;
-            rows.Add(new(app==""?"未识别应用":app,host,m.Text("network").ToUpperInvariant(),exit,down,up,dd,du,proxy));
+            rows.Add(new(app==""?"未识别应用":app,host,m.Text("network").ToUpperInvariant(),exit,down,up,dd,du,proxy,
+                c.Text("rule"),string.Join(" → ",chain.Reverse())));
         }
         foreach(var id in last.Keys.Where(k=>!keys.Contains(k)).ToArray())last.Remove(id);
         return new(rows,count,d,u);

@@ -14,7 +14,7 @@ for folder, keys, size in (("Flags",flags,(96,72)),("Platforms",platforms,(96,96
         assert img.size == size and img.getbbox(), key
     print(folder,len(keys))
 subprocess.run([str(output/"VergeQuality4.exe"),"--preview"],check=True,timeout=18)
-for key in ("quick","hover","connections","settings","overview","regions","scores","guard","narrow","subscriptions","feeds","diagnostics","platforms","processes","routes","nodes","tests"):
+for key in ("quick","hover","connections","settings","overview","regions","scores","guard","narrow","subscriptions","feeds","diagnostics","platforms","processes","routes","nodes","tests","management"):
     im = Image.open(output/(key+'.png')).convert('RGBA')
     bg = Image.new('RGBA',im.size,(242,245,248,255))
     bg.alpha_composite(im)

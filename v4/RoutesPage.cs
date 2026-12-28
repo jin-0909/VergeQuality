@@ -8,13 +8,17 @@ internal sealed partial class Dashboard
     string expandedPlatform="";
     int category;
     void RoutesPage(View v){
-        void Tab(bool apps){processes=apps;Paint();Scroll.ChangeView(null,0,null);if(apps)app.Sample();}
-        Body.Children.Add(Line(Btn("平台优选",()=>Tab(false),!processes),Btn("应用与进程",()=>Tab(true),processes)));
+        void Tab(int id){processes=id==1;management=id==2;Paint();Scroll.ChangeView(null,0,null);if(id!=0)app.Sample();}
+        Body.Children.Add(Line(Btn("平台优选",()=>Tab(0),!processes&&!management),Btn("应用与进程",()=>Tab(1),processes),Btn("分流管理",()=>Tab(2),management)));
         if(!v.Ready||v.Mode!="rule"){
             var tip=!v.Ready?"设置会保存，恢复管理后生效。":"请切换到规则模式。";
             Card(Row(Note(tip),v.Ready?Btn("切换规则模式",()=>app.Run("mode","rule")):Btn("打开设置",()=>Open(5))));
         }
-        if(processes){ProcessPage(v);return;}
+        if(processes){
+            if(v.Map?.ProcessBarrier==true)Card(Note("⚠ 原订阅含优先规则，部分连接可能先命中。请在分流管理核对。"));
+            ProcessPage(v);return;
+        }
+        if(management){ManageRoutes(v);return;}
         var sections=new[]{"全部平台","已开启"}.Concat(Platform.Catalog.Select(s=>s.Section).Distinct()).ToArray();
         var filter=Filter(sections,category,"平台分类");filter.Width=132;
         filter.SelectionChanged+=(_,_)=>{if(filter.SelectedIndex>=0&&filter.SelectedIndex!=category){category=filter.SelectedIndex;Paint();}};
@@ -39,6 +43,7 @@ internal sealed partial class Dashboard
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(toggle,name+" 独立优选");
                 string detail=!enabled?"":state==null?"等待同步":!state.Active?"等待规则模式":
                     (state.Node==""?"暂随主策略":state.Node)+(state.Manual?" · 已固定":state.Connected?" · 使用中":"");
+                if(enabled&&v.Map?.Conflicts.TryGetValue(name,out var issue)==true)detail="⚠ 规则冲突 · "+issue;
                 var title=Txt(name,14,true);
                 var entry=Disclosure(Logo(site),enabled?Stack(title,Txt(detail,12,false,true)):title,open,()=>{expandedPlatform=open?"":name;Paint();});
                 ToolTipService.SetToolTip(entry,enabled?"查看检测结果":"跟随原规则，点此查看范围");
@@ -174,6 +179,7 @@ internal sealed partial class Dashboard
         if(!Program.Preview)return;
         if(page is 2 or 8)regions.Preview(page==8?Prefix+"日本":"");
         if(page is 6 or 9)expandedPlatform=page==9?"ChatGPT":"";
-        processes=page==7;Open(page switch{7 or 9=>6,8=>2,_=>page});
+        processes=page==7;management=page==10;if(management)draft=lookup="youtube.com";
+        Open(page switch{7 or 9 or 10=>6,8=>2,_=>page});
     }
 }

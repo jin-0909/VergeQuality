@@ -53,18 +53,65 @@ internal sealed class Routing
             rules.AddRange(service.Domains.Select(d=>$"DOMAIN-SUFFIX,{d},{service.Group}"));
         }
     }
+    // Preserve the subscription verbatim. A matching exception skips our rule
+    // and lets the kernel process the original list in its original order.
+    // Unsupported protected conditions are barriers, never guessed or bypassed.
+    static readonly Regex Protected=new(@",\s*(DIRECT|REJECT|REJECT-DROP|REJECT-TINYGIF|PASS)\s*(?:,|$)",RegexOptions.IgnoreCase);
+    static readonly Regex Simple=new(@"^(DOMAIN|DOMAIN-SUFFIX|DOMAIN-KEYWORD|IP-CIDR6?|GEOIP|PROCESS-NAME),([^,()\s]+),(DIRECT|REJECT|REJECT-DROP|REJECT-TINYGIF)(,no-resolve)?$");
+    static readonly Regex Guarded=new(@"^AND,\(\((PROCESS-NAME|DOMAIN-SUFFIX),([^,()]+)\),\(NOT,\(\(OR,\((.+)\)\)\)\)\),([^,]+)$");
+    internal static string Plain(string rule)=>Guarded.Replace(rule,"$1,$2,$4");
+    internal static string[] Insert(string[] original,IEnumerable<string> extra){
+        var add=extra.ToArray();
+        if(add.Length==0)return original;
+        int at=0,last=0;
+        var conditions=new List<string>();
+        bool complex=add.Any(x=>x.Contains('(')||x.Contains(')'));
+        for(int i=0;i<original.Length;i++){
+            string line=original[i];
+            if(Regex.IsMatch(line,@"^\s*(MATCH|FINAL)\s*,",RegexOptions.IgnoreCase))break;
+            if(!Protected.IsMatch(line))continue;
+            last=i+1;
+            var m=Simple.Match(line);
+            if(i==at||!m.Success||complex){
+                at=i+1;conditions.Clear();continue;
+            }
+            conditions.Add($"({m.Groups[1].Value},{m.Groups[2].Value}{m.Groups[4].Value})");
+        }
+        // Limit expansion for very large subscriptions. Leave all protected
+        // rules in front if repeating their conditions would exceed the budget.
+        if(conditions.Sum(x=>(long)x.Length+1)*add.Length>1500000){
+            at=last;
+            conditions.Clear();
+        }
+        if(conditions.Count!=0){
+            var skip="(NOT,((OR,("+string.Join(',',conditions)+"))))";
+            add=add.Select(r=>{int j=r.LastIndexOf(',');return "AND,(("+r[..j]+"),"+skip+")"+r[j..];}).ToArray();
+        }
+        return original.Take(at).Concat(add).Concat(original.Skip(at)).ToArray();
+    }
     internal string Injection()=>"""
           const custom=__GROUPS__, extra=__RULES__, rules=config.rules||[];
           if(!groups.some(g=>custom.some(x=>x.name===g.name)) &&
              !rules.some(r=>r.split(",").some(s=>custom.some(x=>x.name===s.trim())))){
-            let at=0;
+            let at=0, guards=[], last=0;
+            const complex=extra.some(r=>/[()]/.test(r));
             for(let i=0;i<rules.length;i++){
               if(/^\s*(MATCH|FINAL)\s*,/i.test(rules[i]))break;
-              if(/,\s*REJECT(?:-DROP)?\s*(?:,|$)/i.test(rules[i]))at=i+1;
+              if(!/,\s*(DIRECT|REJECT|REJECT-DROP|REJECT-TINYGIF|PASS)\s*(?:,|$)/i.test(rules[i]))continue;
+              last=i+1;
+              const m=/^(DOMAIN|DOMAIN-SUFFIX|DOMAIN-KEYWORD|IP-CIDR6?|GEOIP|PROCESS-NAME),([^,()\s]+),(DIRECT|REJECT|REJECT-DROP|REJECT-TINYGIF)(,no-resolve)?$/.exec(rules[i]);
+              if(i===at||!m||complex){at=i+1;guards=[];continue;}
+              guards.push("("+m[1]+","+m[2]+(m[4]||"")+")");
             }
+            if(guards.reduce((n,x)=>n+x.length+1,0)*extra.length>1500000){at=last;guards=[];}
+            const skip="(NOT,((OR,("+guards.join(",")+"))))";
+            const added=guards.length?extra.map(r=>{
+              const j=r.lastIndexOf(",");
+              return "AND,(("+r.slice(0,j)+"),"+skip+")"+r.slice(j);
+            }):extra;
             for(const g of custom) if(g.use) g.proxies=[main.name];
             config["proxy-groups"]=config["proxy-groups"].concat(custom);
-            config.rules=rules.slice(0,at).concat(extra,rules.slice(at));
+            config.rules=rules.slice(0,at).concat(added,rules.slice(at));
           }
         """.Replace("__GROUPS__",groups.ToJsonString()).Replace("__RULES__",JsonSerializer.Serialize(rules))+"\n";
     internal void Merge(JsonObject cfg,string main,JsonObject providers,bool hadMenu){
@@ -78,9 +125,9 @@ internal sealed class Routing
             var used=group.Strings("use");
             bool valid=name is Direct or Proxy?
                 group.Strings("proxies").SequenceEqual([name==Proxy?Menu:"DIRECT"])&&used.Length==0&&
-                owned.All(r=>r.Split(',') is ["PROCESS-NAME",var exe,_]&&ValidProcess(exe)):
+                owned.All(r=>Plain(r).Split(',') is ["PROCESS-NAME",var exe,_]&&ValidProcess(exe)):
                 used.Length>0&&used.All(k=>Plan.ManagedKey(k)&&providers.ContainsKey(k))&&group.Strings("proxies").SequenceEqual([main])&&
-                owned.SequenceEqual(Platform.Catalog.Single(s=>s.Group==name).Domains.Select(d=>$"DOMAIN-SUFFIX,{d},{name}"));
+                owned.Select(Plain).SequenceEqual(Platform.Catalog.Single(s=>s.Group==name).Domains.Select(d=>$"DOMAIN-SUFFIX,{d},{name}"));
             Ensure(hadMenu&&group.Text("type")=="select"&&valid&&owned.Length>0,
                 "应用自定义分组重名或已被编辑，停止同步。");
             list.Remove(group);
@@ -92,13 +139,10 @@ internal sealed class Routing
             if(clone["use"]!=null)clone["proxies"]=ArrayOf([main]);
             list.Add(clone);
         }
-        int at=0;
-        for(int i=0;i<original.Count;i++){
-            if(Regex.IsMatch(original[i],@"^\s*(MATCH|FINAL)\s*,",RegexOptions.IgnoreCase))break;
-            if(Regex.IsMatch(original[i],@",\s*REJECT(?:-DROP)?\s*(?:,|$)",RegexOptions.IgnoreCase))at=i+1;
-        }
-        original.InsertRange(at,rules);
-        cfg["rules"]=ArrayOf(original);
+        var ownedRules=cfg.Strings("rules").Where(r=>Reserved.Contains(r.Split(',')[^1])).ToArray();
+        if(ownedRules.Any(r=>r.StartsWith("AND,",StringComparison.Ordinal)))
+            Ensure(Insert(original.ToArray(),ownedRules.Select(Plain)).SequenceEqual(cfg.Strings("rules")),"保护规则已变化，请在 Clash 重新应用订阅。");
+        cfg["rules"]=ArrayOf(Insert(original.ToArray(),rules));
     }
     internal bool Matches(JsonObject live,Dictionary<string,JsonObject> nodes){
         if(!live.Select(x=>x.Key).Where(Reserved.Contains).ToHashSet().SetEquals(groups.Select(g=>g.Text("name"))))return false;
@@ -112,8 +156,8 @@ internal sealed class Routing
         return true;
     }
     internal async Task<bool> Applied(Api api){
-        var active=(await api.Call("/rules")).List("rules").Where(r=>Reserved.Contains(r.Text("proxy")))
-            .Select(r=>r.Text("type").Replace("-","")+","+r.Text("payload")+","+r.Text("proxy"));
-        return active.SequenceEqual(rules.Select(r=>r[..r.IndexOf(',')].Replace("-","")+r[r.IndexOf(',')..]),StringComparer.OrdinalIgnoreCase);
+        var active=RouteMap.ReadRules(await api.Call("/rules")).Where(r=>Reserved.Contains(r.Target));
+        return active.Select(r=>r.Type+","+r.Value+","+r.Target).SequenceEqual(
+            rules.Select(r=>r[..r.IndexOf(',')].Replace("-","")+r[r.IndexOf(',')..]),StringComparer.OrdinalIgnoreCase);
     }
 }

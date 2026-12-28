@@ -75,6 +75,8 @@ public partial class App : Application {
     }
     internal void Open(int page){panel?.HidePanel();main.Open(page);}
     internal void Picker(){panel?.HidePanel();main.Picker();}
+    internal void ManageRoutes(){panel?.HidePanel();main.OpenRoutes();}
+    internal void Platforms(){panel?.HidePanel();main.OpenPlatforms();}
     internal void SavePolicy(Action<Options> update,string action="policy",string value=""){
         if(Quitting||Program.Preview)return;
         if(Busy){Paint();return;}
@@ -123,7 +125,7 @@ public partial class App : Application {
             if(action==""&&Options.Startup()==2&&!Engine.ClashUp()&&!main.VisibleNow)State=new(){Status="跟随 Clash 待机中"};
             else{
                 var next=await Task.Run(()=>Engine.Refresh(action,value));
-                if(action.StartsWith("route-",StringComparison.Ordinal)&&next.Ready&&next.Node==State.Node&&next.Mode==State.Mode)
+                if((action=="group"||action.StartsWith("route-",StringComparison.Ordinal))&&next.Ready&&next.Node==State.Node&&next.Mode==State.Mode)
                     next.Info??=State.Info;
                 State=next;
             }
@@ -189,6 +191,18 @@ public partial class App : Application {
                 Online=true,Proxy=true,Tun=true,Version="v1.19.35",Status="综合优选中",Plan=plan,Total=6,Live=5,Used=8,Downloaded=8032233,
                 Reason="当前节点综合分最高。",ProbeStatus="本轮采样 4 条",
                 Info=JsonNode.Parse("""{"ip":"203.0.113.18","time":"20:36:05","risk":{"risk_score":5,"is_datacenter":true},"location":{"country_code":"JP","city":"东京","timezone":"Asia/Tokyo"},"isp":{"isp":"Example","asn":"AS65535","org":"Example Networks"}}""")!.AsObject()};
+            State.Main="Final";
+            var sampleGroups=new JsonObject();
+            void Group(string group,string next)=>sampleGroups[group]=new JsonObject{["type"]="Selector",["now"]=next,["all"]=ArrayOf([next])};
+            Group("Final",Menu);Group(Menu,State.Region);Group(State.Region,State.Node);
+            Group("手动线路","[示例订阅] 美国高速 01");Group("GlobalMedia","手动线路");Group("Apple",Menu);
+            Group("VQ4 · ChatGPT",State.Node);Group("VQ4 · GitHub",plan.Members[State.Region][0]);
+            var sampleRules=new JsonArray();
+            foreach(var site in Platform.Catalog.Where(s=>sampleGroups.ContainsKey(s.Group)))
+                foreach(var domain in site.Domains)sampleRules.Add(new JsonObject{["type"]="DomainSuffix",["payload"]=domain,["proxy"]=site.Group});
+            sampleRules.Add(new JsonObject{["type"]="DomainSuffix",["payload"]="youtube.com",["proxy"]="GlobalMedia"});
+            sampleRules.Add(new JsonObject{["type"]="Match",["proxy"]="Final"});
+            State.Map=new(State.Main,plan.Active,sampleGroups,new JsonObject{["rules"]=sampleRules},new(){{"Apple","手动线路"}});
             var demo=new History();int iNode=0;
             foreach(var n in plan.Members[State.Region].OrderBy(n=>n!=State.Node).Take(5)){
                 State.Health[n]=new(n,68+iNode*11,2+iNode,44-iNode*2);
@@ -216,8 +230,9 @@ public partial class App : Application {
             State.Services["GitHub"]=new(){Active=true,Node=State.Backups[0]};
             State.ServiceUsed=12;
             panel.Toggle();panel.TestPage("platforms");await Task.Delay(280);await Capture(panel.Surface,"routes");panel.HidePanel();
-            foreach(int index in new[]{1,2,8,3,4,6,9,7,5}){
+            foreach(int index in new[]{1,2,8,3,4,6,9,7,10,5}){
                 main.DemoPage(index);await Task.Delay(300);
+                if(index==10)await Capture(main.Surface,"management");
                 if(index==8||index==9)await Capture(main.Surface,index==8?"nodes":"tests");
                 if(index==2||index==3)await Capture(main.Surface,index==2?"regions":"scores");
                 if(index==4)await Capture(main.Surface,"subscriptions");

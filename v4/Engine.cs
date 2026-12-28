@@ -12,6 +12,7 @@ internal sealed class Options
     public HashSet<string> Platforms{get;set;}=[];
     public Dictionary<string,bool> Processes{get;set;}=new();
     public Dictionary<string,ServicePolicy> ServicePrefs{get;set;}=new();
+    public Dictionary<string,Dictionary<string,string>> Follow{get;set;}=new();
     public int ServiceLimit{get;set;}=576;
     public bool Notify{get;set;}=true;
     public bool PanelBlur{get;set;}
@@ -55,6 +56,7 @@ internal sealed class View
     public EventKind Stage;
     public readonly Dictionary<string,ServiceView> Services=new();
     public bool ProcessOff;
+    public RouteMap? Map;
     public long Downloaded;
     public DateTime Updated=DateTime.Now;
 }
@@ -199,6 +201,7 @@ internal sealed partial class Engine
         }
         if(tip!=null)
         {
+            if(v.Mode=="rule")v.Map=new(main,plan.Active,groups,await api.Call("/rules"),plan.Follow);
             Guard.Reset();v.Status=tip;Describe(v,groups,providers);v.Info=await Lookup.Get(api,rt,action=="refresh");return;
         }
         if(record==null)
@@ -211,11 +214,29 @@ internal sealed partial class Engine
                 Ensure(key?.GetValue("VergeQualityDesktop")==null,"请先把 3.0 的启动方式改为手动并退出。");
             }
         }
-        bool needed=!plan.Matches(groups,providers)||!groups[main].Strings("all").Contains(Menu)||
+        FollowChange? edit=null;
+        if(action=="group"){
+            edit=JsonSerializer.Deserialize<FollowChange>(value)??throw new Notice("请刷新分流管理。");
+            var current=new RouteMap(main,plan.Active,groups,await api.Call("/rules"),plan.Follow);
+            var request=current.Change(edit.Group,edit.Enable);
+            Ensure(v.Mode=="rule"&&edit.Profile==request.Profile&&edit.Previous==request.Previous&&
+                request.Affected.SequenceEqual(edit.Affected),"分组已变化，请重新确认。");
+            if(edit.Enable)plan.Follow[edit.Group]=edit.Previous;else plan.Follow.Remove(edit.Group);
+        }
+        // Keep profile-specific selections out of the global JS. Reattach on sync
+        // only if the group is still using its approved selection.
+        var follow=plan.Follow.Where(pair=>RouteMap.Eligible(pair.Key,main)&&groups[pair.Key].Text("type")=="Selector"&&
+            (groups[pair.Key].Text("now")==Menu||groups[pair.Key].Text("now")==pair.Value&&
+                (!groups[pair.Key].Strings("all").Contains(Menu)||edit is {Enable:true}&&edit.Group==pair.Key)))
+            .ToDictionary();
+        bool needed=edit!=null||follow.Keys.Any(n=>!groups[n].Strings("all").Contains(Menu))||
+            !plan.Matches(groups,providers)||!groups[main].Strings("all").Contains(Menu)||
             plan.Routes.Any&&!await plan.Routes.Applied(api);
         if(groups.Any(g=>Routing.Reserved.Contains(g.Key)))
             Ensure(record!=null&&groups.ContainsKey(Menu),"应用自定义分组重名，请检查 Clash 配置。");
         var desired=Encoding.UTF8.GetBytes(plan.Script);
+        // A 4.3.0 script can have all the right groups but the wrong rule order.
+        if(plan.Routes.Any&&digest!=Hash(desired))needed=true;
         if(needed||digest!=Hash(desired)||record==null)
         {
             v.Stage=EventKind.校验配置;
@@ -224,6 +245,12 @@ internal sealed partial class Engine
             ct.ThrowIfCancellationRequested();
             v.Stage=EventKind.写入配置;
             Ensure(File.ReadAllBytes(path).SequenceEqual(before)&&Yaml(Path.Combine(v.Root,"profiles.yaml")).Text("current")==plan.Active,"订阅正在变化，等待下次同步。");
+            if(edit!=null){
+                var latest=await api.Groups();
+                var preview=new RouteMap(main,plan.Active,latest,await api.Call("/rules"),Settings.Follow.GetValueOrDefault(plan.Active));
+                Ensure(groups[edit.Group].Text("now")==latest[edit.Group].Text("now")&&preview.Affected(edit.Group).SequenceEqual(edit.Affected)&&
+                    (await api.Call("/configs")).Text("mode")=="rule","分组已变化，请重新确认。");
+            }
             if(record==null)
             {
                 var backup=legacy?LegacyOriginal(v.Root,before):before;
@@ -231,6 +258,10 @@ internal sealed partial class Engine
                 record=new(v.Root,Hash(backup),digest,groups[main].Text("now"),v.Core);
                 if(legacy)ImportBudget(v.Root,groups);
             }
+            var priorFollow=Settings.Follow.GetValueOrDefault(plan.Active);
+            var previousGroups=groups;
+            var undoTarget=edit==null?"":groups[edit.Group].Text("now");
+            if(edit!=null&&undoTarget==Menu)undoTarget=edit.Previous;
             Record(record with{Pending=Hash(desired)});
             try{
                 if(digest!=Hash(desired))Write(path,desired);
@@ -240,6 +271,14 @@ internal sealed partial class Engine
                     await api.Apply(merged);var fresh=await api.Groups();providers=await api.Providers();
                     Ensure(plan.Matches(fresh,providers),"分组与订阅不一致，已撤回本轮修改。");
                     Ensure(await plan.Routes.Applied(api),"应用分流未生效，已请求还原。");
+                    foreach(var (name,group) in groups){
+                        if(!RouteMap.Eligible(name,main)||group.Text("type")!="Selector"||fresh[name].Text("type")!="Selector")continue;
+                        var target=group.Text("now");
+                        if(follow.ContainsKey(name))target=Menu;
+                        if(edit is {Enable:false}&&name==edit.Group&&target==Menu)target=edit.Previous;
+                        if(target!=""&&fresh[name].Strings("all").Contains(target)&&fresh[name].Text("now")!=target)
+                            await api.Choose(name,target);
+                    }
                     foreach(var service in plan.Routes.Services){
                         var previousNode=groups[service.Group].Text("now");
                         var next=plan.Nodes.ContainsKey(previousNode)?previousNode:main;
@@ -258,12 +297,37 @@ internal sealed partial class Engine
                     if(History.UsingMenu&&History.Active!=plan.Active)prev=Menu;
                     if(fresh[main].Strings("all").Contains(prev)&&fresh[main].Text("now")!=prev)await api.Choose(main,prev);
                     groups=await api.Groups();
+                    Ensure(follow.Keys.All(n=>groups[n].Text("now")==Menu),"跟随未生效，已请求还原。");
+                    if(edit!=null){
+                        var updatedGroup=groups[edit.Group];
+                        Ensure(edit.Enable?updatedGroup.Text("now")==Menu:!updatedGroup.Strings("all").Contains(Menu)&&
+                            (!updatedGroup.Strings("all").Contains(undoTarget)||updatedGroup.Text("now")==undoTarget),"分组核对失败。");
+                        if(plan.Follow.Count==0)Settings.Follow.Remove(plan.Active);
+                        else Settings.Follow[plan.Active]=new(plan.Follow);
+                        Settings.Store();
+                    }
                 }
                 Record(record with{LastHash=Hash(desired),Pending="",Core=v.Core});
                 Log.Add(EventKind.写入配置);
             }catch{
+                if(edit!=null){
+                    if(priorFollow==null)Settings.Follow.Remove(plan.Active);else Settings.Follow[plan.Active]=priorFollow;
+                    try{Settings.Store();}catch{}
+                }
                 if(Hash(File.ReadAllBytes(path))==Hash(desired))Write(path,before);
-                if(needed)try{await api.Apply(cfg);Log.Add(EventKind.配置回滚);}catch(Exception ex){Log.Add(EventKind.配置回滚,ex);}
+                if(needed)try{
+                    var fallback=edit==null?cfg:new Plan(v.Root,Settings).Merge(cfg,rt);
+                    await api.Apply(fallback);
+                    if(edit!=null){
+                        var restored=await api.Groups();
+                        foreach(var (name,group) in previousGroups){
+                            if(name=="GLOBAL"||restored[name]==null)continue;
+                            var choice=group.Text("type")=="Selector"?group.Text("now"):group.Text("fixed");
+                            if(choice!=""&&restored[name].Strings("all").Contains(choice))await api.Choose(name,choice);
+                        }
+                    }
+                    Log.Add(EventKind.配置回滚);
+                }catch(Exception ex){Log.Add(EventKind.配置回滚,ex);}
                 throw;
             }
         }
@@ -314,6 +378,7 @@ internal sealed partial class Engine
         foreach(var key in serviceCache.Keys.Where(k=>!Settings.Platforms.Contains(k)).ToArray())serviceCache.Remove(key);
         History.Region=groups[Menu].Text("now");History.Store();
         Describe(v,groups,providers);
+        v.Map=new(main,plan.Active,groups,await api.Call("/rules"),plan.Follow);
         if(Settings.Guard&&Guard.Observe(ControlState.Read(v,groups),action)){
             v.Pending=true;v.Warning=Guard.Warning;
             v.Status=v.Warning==""?"正在确认外部设置变化…":"网络设置有变化，请在运行总览确认";
@@ -328,7 +393,12 @@ internal sealed partial class Engine
                 else {v.Status=Message(e);return;}
             }
         }
+        if(edit!=null){
+            v.Status=edit.Enable?"已跟随优选。":groups[edit.Group].Text("now")==edit.Previous?"已恢复原选择。":"已取消跟随，保留内核当前选择。";
+            return;
+        }
         if(action.StartsWith("route-",StringComparison.Ordinal)){
+            v.Map=new(main,plan.Active,await api.Groups(),await api.Call("/rules"),plan.Follow);
             v.Status=v.Services.GetValueOrDefault(value.Split('\n')[0])?.Message??"应用规则已更新。";return;
         }
         if(v.Mode!="rule"||!History.UsingMenu){Log.Add(EventKind.选择待机);v.Status="当前为其他策略，综合优选待机。";}
@@ -337,6 +407,7 @@ internal sealed partial class Engine
             await Optimize(api,v,cfg,names,ct);
         }
         v.Stage=EventKind.查询出口;
+        if(v.Mode=="rule")v.Map=new(main,plan.Active,await api.Groups(),await api.Call("/rules"),plan.Follow);
         v.Info=await Lookup.Get(api,rt,action is "refresh" or "region" or "pick");
     }
     void ImportBudget(string root,JsonObject groups)
@@ -407,8 +478,18 @@ internal sealed partial class Engine
                         var candidates=groups[main].Strings("all").Where(x=>x!=Menu).ToArray();
                         if(groups[main].Text("now")==Menu&&candidates.Length>0)
                             await api.Choose(main,candidates.Contains(record.Previous)?record.Previous:candidates[0]);
+                        var profile=Yaml(Path.Combine(record.Root,"profiles.yaml")).Text("current");
+                        var saved=Settings.Follow.GetValueOrDefault(profile);
                         await api.Apply(clean);
-                        Ensure(!(await api.Groups()).ContainsKey(Menu),"内核还未完成还原，请重试。");
+                        var restored=await api.Groups();
+                        Ensure(!restored.ContainsKey(Menu),"内核还未完成还原，请重试。");
+                        foreach(var (name,group) in groups){
+                            if(!RouteMap.Eligible(name,main)||group.Text("type")!="Selector"||restored[name].Text("type")!="Selector")continue;
+                            var prior=group.Text("now");
+                            if(prior==Menu)prior=saved?.GetValueOrDefault(name)??"";
+                            if(prior!=""&&restored[name].Strings("all").Contains(prior)&&restored[name].Text("now")!=prior)
+                                await api.Choose(name,prior);
+                        }
                         Settings.RestoredConfig=Hash(cfg.ToJsonString());
                     }
                 }
@@ -416,7 +497,7 @@ internal sealed partial class Engine
             }
             File.Delete(FileAt("managed.json"));File.Delete(FileAt("original.js"));
         }
-        Guard.Reset();Settings.Paused=false;Settings.Disabled=true;Settings.Store();
+        Guard.Reset();Settings.Follow.Clear();Settings.Paused=false;Settings.Disabled=true;Settings.Store();
         if(uninstall){
             if(!TestMode)Options.Startup(0);
             if(Directory.Exists(Home))Directory.Delete(Home,true);

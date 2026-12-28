@@ -13,8 +13,8 @@ internal sealed partial class Dashboard:Window
     TextBlock? down,up,total;
     StackPanel? connections;
     public bool VisibleNow=>AppWindow.IsVisible;
-    public bool Detail=>index==1||index==6&&processes;
-    public bool OnlyProxy=>index==6&&processes?false:!Detail||only;
+    public bool Detail=>index==1||index==6&&(processes||management);
+    public bool OnlyProxy=>index==6&&Detail?false:!Detail||only;
     public FrameworkElement Surface=>Shell;
     internal async Task CheckNarrow(){
         var dpi=Native.Dpi(this);
@@ -69,7 +69,7 @@ internal sealed partial class Dashboard:Window
         Working.IsActive=app.Busy;ToolTipService.SetToolTip(Bottom,Bottom.Text);
     }
     public void Paint(){
-        Body.Children.Clear();connections=activeApps=null;down=up=total=null;Status();
+        Body.Children.Clear();connections=activeApps=null;observed=null;down=up=total=null;Status();
         var v=app.State;var p=v.Plan;
         if(v.Warning!=""){
             Card(Row(H("检测到外部设置变化"),Glyph("\uE7BA")),Txt(v.Warning,14,true,false,true),
@@ -84,15 +84,16 @@ internal sealed partial class Dashboard:Window
             if(!v.Ready||v.Region=="")Card(Row(Note(v.Status),Btn("查看设置",()=>Open(5))));
             var desc=CountryName(v.Region);
             Card(Row(Stack(Illustrated(Flag(v.Region),Txt(desc==""?ModeName(v.Mode):desc+"   ·   "+ModeName(v.Mode),19,true)),
-                Txt(v.Node==""?"等待线路数据":v.Node,14,false,true,true)),Btn("切换地区",()=>Open(2),true)),
+                Txt(v.Node==""?"等待线路数据":(v.Mode=="rule"?"主策略 "+v.Main+" · ":"")+v.Node,14,false,true,true)),Btn("切换地区",()=>Open(2),true)),
                 Columns(Stack(Note("订阅来源"),Txt($"{p?.Sources.Count??0}",22,true)),Stack(Note("可选线路"),Txt($"{p?.Nodes.Count??0}",22,true)),
                     Stack(Note("覆盖地区"),Txt($"{p?.AreaCount??0}",22,true)),Stack(Note("本组可用"),Txt($"{v.Live} / {v.Total}",22,true))));
+            if(v.Mode=="rule"&&v.Map!=null&&p!=null)OverviewRoutes(v.Map,p);
             if(v.Region!=""&&!v.Pending)Card(Row(H(v.Region==Manual?"手动选择":v.Region==Fast||app.Options.Budget==0?"低延迟优选":"综合优选"),
                 Btn("评分与记录",()=>Open(3))),Note(Decision(v)));
             Meter();
             var isp=v.Info?["isp"];var risk=v.Info?["risk"];var copy=Btn("复制",()=>{CopyAddress(v);Bottom.Text="已复制出口 IP";});
             copy.IsEnabled=!app.Options.Private&&PlainIp(v)!="";
-            Card(Row(H("出口 IP"),Note(v.Info.Text("time")==""?"等待检测":"IPQuery   ·   "+v.Info.Text("time"))),
+            Card(Row(H("出口 IP · 仅本次检测"),Note(v.Info.Text("time")==""?"等待检测":"IPQuery   ·   "+v.Info.Text("time"))),
                 Row(Txt(VisibleIp(v,app.Options.Private),21,true,false,true),Line(copy,Btn(app.Options.Private?"显示":"隐藏",app.Mask))),
                 Columns(Stack(Note("归属地"),Txt(Location(v)==""?"—":Location(v),15,true)),Stack(Note("网络类型"),Txt(TypeLabel(v),15,true)),
                     Stack(Note("风险评估"),Txt(Quality(v),15,true))),
@@ -129,7 +130,7 @@ internal sealed partial class Dashboard:Window
             var files=Btn("查看备份",()=>{if(Directory.Exists(Home))Process.Start(new ProcessStartInfo(Home){UseShellExecute=true});});
             files.IsEnabled=Directory.Exists(Home);
             var project=new Uri("https://github.com/jin-0909/VergeQuality");
-            Card(Row(Stack(H("Verge 优选   4.3.0"),
+            Card(Row(Stack(H("Verge 优选   4.3.1"),
                 new HyperlinkButton{Content=project.AbsoluteUri,NavigateUri=project,Padding=new Thickness(0)}),
                 new HyperlinkButton{Content="☆  欢迎点个 Star",NavigateUri=project}));
             Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause),Line(restore,files),
@@ -155,6 +156,7 @@ internal sealed partial class Dashboard:Window
     }
     public void Traffic(Snapshot snapshot){
         UpdateActiveApps(snapshot);
+        ObserveDomain(snapshot);
         if(down!=null){down.Text=MonitorData.Rate(snapshot.D);up!.Text=MonitorData.Rate(snapshot.U);total!.Text=snapshot.Count+" 条";}
         if(connections==null)return;
         RenderRows(connections,snapshot,selected,only,key=>{selected=key;Paint();});

@@ -9,8 +9,21 @@ internal static class Chat
         var h=host.TrimEnd('.').ToLowerInvariant();
         return Domains.Any(d=>h==d||h.EndsWith("."+d,StringComparison.Ordinal));
     }
-    public static bool InUse(JsonObject connections,string region)=>connections.List("connections").Any(c=>
-        Host(c?["metadata"].Text("host")??"")&&c.Strings("chains").Contains(region));
+    public static bool InUse(JsonObject connections,string region){
+        Owners? owners=null;
+        bool Relevant(string host){
+            var h=host.TrimEnd('.');
+            return Host(h)||h.Equals("opencode.ai",StringComparison.OrdinalIgnoreCase)||h.EndsWith(".opencode.ai",StringComparison.OrdinalIgnoreCase);
+        }
+        foreach(var c in connections.List("connections")){
+            if(!c.Strings("chains").Contains(region)||c?["metadata"] is not JsonObject m)continue;
+            if(Relevant(m.Text("host"))||Relevant(m.Text("sniffHost")))return true;
+            var exe=m.Text("process");if(exe=="")exe=Path.GetFileName(m.Text("processPath"));
+            if(exe==""&&m.Num("sourcePort")>0)exe=(owners??=new Owners()).Find(m);
+            if(exe.ToLowerInvariant() is "opencode.exe" or "opencode-cli.exe" or "opencode-desktop.exe")return true;
+        }
+        return false;
+    }
 
     // Separate, temporary core. No system proxy change, cookies, redirects or user credentials.
     public static async Task<int> Check(string exe,JsonObject cfg,Plan plan,string node,CancellationToken ct,string path="/robots.txt")=>

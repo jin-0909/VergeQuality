@@ -169,14 +169,23 @@ static async Task CheckRoutes(Engine e,Api api,string root,JsonObject doc){
     var p=new Plan(root,o);
     var keys=p.Nodes.Keys.ToArray();string a=keys[0],b=keys[1];
     var raw=doc.DeepClone().AsObject();
-    raw["rules"]=ArrayOf(["DOMAIN,internal.invalid,REJECT","DOMAIN,example.test,DIRECT","MATCH,出口"]);
+    raw["rules"]=ArrayOf(["DOMAIN,internal.invalid,REJECT","DOMAIN-KEYWORD,google,出口","DOMAIN,example.test,DIRECT","DOMAIN-KEYWORD,ads,REJECT","MATCH,出口"]);
     var merged=p.Merge(raw,doc,true);
-    Ensure(merged.Strings("rules")[0].Contains("REJECT")&&merged.Strings("rules")[1].StartsWith("PROCESS-NAME,")&&
+    Ensure(merged.Strings("rules")[0].Contains("REJECT")&&Routing.Plain(merged.Strings("rules")[1]).StartsWith("PROCESS-NAME,")&&
         merged.Strings("rules")[3].Contains("chatgpt.com"),"rule priority");
     Ensure(p.Merge(merged,doc).Strings("rules").SequenceEqual(merged.Strings("rules"))&&
         new Plan().Merge(merged,doc).Strings("rules").SequenceEqual(raw.Strings("rules")),"rule cleanup");
     Ensure(!Routing.ValidProcess("test,DIRECT.exe")&&!Routing.ValidProcess("x\n.exe")&&Routing.ValidProcess("测试 App.exe"),"process rule validation");
     Ensure(Platform.Catalog.All(x=>x.Matches(x.Host)&&!x.Matches("not"+x.Domains[0])),"platform boundary");
+    var blockedRules=Routing.Insert(["DOMAIN-KEYWORD,google,出口","RULE-SET,private,DIRECT","MATCH,出口"],
+        ["DOMAIN-SUFFIX,gemini.google.com,VQ4 · Gemini"]);
+    Ensure(blockedRules[2].EndsWith("VQ4 · Gemini"),"unsupported privacy rules bypassed");
+    var sample=new JsonObject{["VQ4 · Gemini"]=new JsonObject{["now"]="日本"}};
+    var ruleSet=JsonNode.Parse("""{"rules":[{"type":"DomainKeyword","payload":"google","proxy":"出口"},{"type":"DomainSuffix","payload":"gemini.google.com","proxy":"VQ4 · Gemini"}]}""")!.AsObject();
+    Ensure(new RouteMap("出口","r",sample,ruleSet).Conflicts.ContainsKey("Gemini"),"conflict not reported");
+    var large=Routing.Insert(["DOMAIN-KEYWORD,google,出口",..Enumerable.Repeat("DOMAIN-SUFFIX,internal.test,DIRECT",1500),"MATCH,出口"],
+        Enumerable.Repeat("DOMAIN-SUFFIX,example.org,VQ4 · GitHub",60));
+    Ensure(large[1501].StartsWith("DOMAIN-SUFFIX,example.org")&&large.All(x=>x.Length<100),"guard expansion limit");
     var bad=merged.DeepClone().AsObject();bad.List("rules").RemoveAt(3);
     bool rejected=false;
     try{new Plan().Merge(bad,doc);}catch(Notice){rejected=true;}
@@ -230,6 +239,7 @@ static async Task CheckRoutes(Engine e,Api api,string root,JsonObject doc){
     Ensure(cleared.Ready&&!Routing.Reserved.Any((await api.Groups()).ContainsKey)&&
         (await api.Call("/rules")).List("rules").Count==1,"restore rules");
     await MatchTraffic(api,root,doc);
+    await GroupTests(e,api,root,doc);
     Console.WriteLine($"4.3 PASS: {Platform.Catalog.Length} platforms, process rules, priority, conflicts, independent picks, session, manual, release, removal");
 }
 
@@ -240,7 +250,8 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
     int mixed=doc.Num("mixed-port");
     var local=doc.DeepClone().AsObject();
     local["mixed-port"]=mixed;local["allow-lan"]=false;local["find-process-mode"]="strict";
-    var opts=new Options{Platforms=["ChatGPT","GitHub"]};
+    local["rules"]=ArrayOf(["DOMAIN-KEYWORD,google,出口","DOMAIN-KEYWORD,ads,REJECT","DOMAIN-SUFFIX,internal.test,DIRECT","MATCH,出口"]);
+    var opts=new Options{Platforms=["ChatGPT","GitHub","Gemini"]};
     async Task Configure(){
         var p=new Plan(root,opts);
         var config=p.Merge(local,doc);
@@ -256,6 +267,10 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
         var names=p.Members[All];
         await api.Choose("出口","REJECT");
         await api.Choose("VQ4 · ChatGPT",names[0]);await api.Choose("VQ4 · GitHub",names[1]);
+        await api.Choose("VQ4 · Gemini",names[0]);
+        Ensure(await p.Routes.Applied(api),"guarded API mismatch");
+        var map=new RouteMap("出口","R0",await api.Groups(),await api.Call("/rules"));
+        Ensure(map.Lookup("gemini.google.com").Exit==names[0]&&map.Lookup("ads.chatgpt.com").Exit=="REJECT","domain preview");
         await api.Choose(Menu,Manual);await api.Choose(Manual,names[1]);
     }
     async Task Connect(string target,TcpListener stub,string group,bool direct=false){
@@ -279,6 +294,7 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
         await Configure();
         await Connect("chatgpt.com:443",first,"VQ4 · ChatGPT");
         await Connect("api.github.com:443",second,"VQ4 · GitHub");
+        foreach(var host in Platform.Catalog.Single(x=>x.Name=="Gemini").Domains)await Connect(host+":443",first,"VQ4 · Gemini");
         string proc=Path.GetFileName(Environment.ProcessPath)!;
         opts.Processes[proc]=true;
         await Configure();
@@ -286,8 +302,42 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
         opts.Processes[proc]=false;
         await Configure();
         await Connect(first.LocalEndpoint.ToString()!,first,Routing.Direct,true);
-        Console.WriteLine("4.3 PASS: loopback transport and actual Mihomo chains for two platforms, process priority and direct");
+        Console.WriteLine("4.3.1 PASS: loopback Mihomo chains for Gemini, ChatGPT, GitHub, process priority and direct");
     }finally{await api.Apply(doc);}
+}
+
+static async Task GroupTests(Engine e,Api api,string root,JsonObject doc){
+    var cfg=doc.DeepClone().AsObject();
+    var file=Path.Combine(root,"clash-verge.yaml");
+    cfg["proxies"]=new JsonArray(new JsonObject{["name"]="美国",["server"]="127.0.0.1",["port"]=61000,["type"]="http"});
+    foreach(string group in new[]{"手动线路","GlobalMedia","Apple"}){
+        cfg.List("proxy-groups").Add(new JsonObject{["name"]=group,["type"]="select",
+            ["proxies"]=ArrayOf([group=="手动线路"?"美国":"手动线路","DIRECT"])});
+    }
+    cfg["rules"]=ArrayOf(["DOMAIN-SUFFIX,chatgpt.com,手动线路","DOMAIN-KEYWORD,github,手动线路",
+        "DOMAIN-SUFFIX,youtube.com,GlobalMedia","DOMAIN-SUFFIX,icloud.com,Apple","DOMAIN,local.test,DIRECT","MATCH,出口"]);
+    async Task<RouteMap> Run(string cmd="",string arg=""){
+        var v=await e.Refresh(cmd,arg);Ensure(v.Ready&&v.Map!=null,"group test "+v.Status);return v.Map!;
+    }
+    async Task<RouteMap> Set(RouteMap m,bool on)=>await Run("group",JsonSerializer.Serialize(m.Change("手动线路",on)));
+    try{
+        File.WriteAllText(file,cfg.ToJsonString());await api.Apply(cfg);
+        var m=await Run("region",Prefix+"日本");
+        Ensure(m.Lookup("chatgpt.com").Exit=="美国"&&m.Lookup("youtube.com").Exit=="美国"&&
+            m.Affected("手动线路").Length==2&&m.Follows("出口"),"report repro");
+        var stale=m.Change("手动线路",true) with{Profile="another"};
+        Ensure(!(await e.Refresh("group",JsonSerializer.Serialize(stale))).Ready&&
+            (await api.Group("手动线路")).Text("now")=="美国","stale approval changed selection");
+        m=await Set(m,true);
+        Ensure(m.Lookup("youtube.com").Chain.Contains(Menu)&&m.Lookup("chatgpt.com").Chain.Contains(Menu)&&
+            m.Lookup("local.test").Exit=="DIRECT","nested group follow");
+        await api.Apply(cfg);m=await Run();Ensure(m.Follows("手动线路"),"reload follow");
+        m=await Set(m,false);Ensure(m.Lookup("youtube.com").Exit=="美国","undo follow");
+        m=await Set(m,true);await api.Choose("手动线路","DIRECT");m=await Run();
+        Ensure(m.Lookup("youtube.com").Exit=="DIRECT"&&(await Set(m,false)).Lookup("youtube.com").Exit=="DIRECT","external selection");
+        Ensure(RouteMap.Domain("https://example.com")==""&&RouteMap.Domain("A.Example.")=="a.example","domain normalization");
+        Console.WriteLine("4.3.1 PASS: group preview, nested selectors, reload, undo, preserve manual");
+    }finally{File.WriteAllText(file,doc.ToJsonString());await api.Apply(doc);e.Guard.Reset();}
 }
 
 static void JournalTests(){
@@ -348,6 +398,11 @@ static void Regression(){
     Ensure(Subscription.NextReset(31,new(2028,2,4))==new DateTime(2028,2,29),"short month");
     Ensure(Chat.Host("cdn.chatgpt.com")&&Chat.Host("api.openai.com")&&!Chat.Host("notopenai.com"),"domain boundary");
     Ensure(Chat.InUse(JsonNode.Parse("""{"connections":[{"metadata":{"host":"chatgpt.com"},"chains":["JP","test"]}]}""")!.AsObject(),"test"),"chat session");
+    foreach(string sample in new[]{"\"host\":\"api.opencode.ai.\"","\"host\":\"other.test\",\"sniffHost\":\"opencode.ai\"","\"process\":\"OpenCode-CLI.exe\""}){
+        var connections=JsonNode.Parse("{\"connections\":[{\"metadata\":{"+sample+"},\"chains\":[\"JP\",\"test\"]}]}")!.AsObject();
+        Ensure(Chat.InUse(connections,"test")&&!Chat.InUse(connections,"another"),"OpenCode connection scope");
+    }
+    Ensure(!Chat.InUse(JsonNode.Parse("""{"connections":[{"metadata":{"host":"notopencode.ai"},"chains":["test"]}]}""")!.AsObject(),"test"),"overbroad OpenCode domain");
     int total=0;
     foreach(var (name,expected,count,ai) in new[]{("🇺🇸 美国","美国",12,12),("🇯🇵 日本","日本",19,16),("🇰🇷 韩国","韩国",11,8),
         ("🇸🇬 新加坡","新加坡",11,8),("香港","香港",8,0),("其他","其他",11,0)})
@@ -429,6 +484,11 @@ static async Task Failover(Api api,Engine e,Plan plan,string[] names,JsonObject 
     e.TestDelay=_=>Task.FromResult(true);
     await e.Optimize(api,view,new(),names,default);
     Ensure(view.Status.Contains("ChatGPT")&&view.Pin==a,"active GPT session switched");
+    view.Services["ChatGPT"]=new(){Active=true,Node=b};
+    await e.Optimize(api,view,new(),names,default);
+    Ensure(view.Status.Contains("OpenCode")&&view.Pin==a,"main protection disabled by separate ChatGPT selector");
+    view.Services.Clear();
+    Console.WriteLine("4.3.1 PASS: OpenCode main protection while ChatGPT is on an independent group");
     e.TestActive=()=>false;
     await e.Optimize(api,view,new(),names,default);
     Ensure(view.Status.Contains("403")&&(await api.Group(All)).Text("fixed")==a,"403 did not prevent switch");
