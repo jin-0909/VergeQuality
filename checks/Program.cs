@@ -13,6 +13,10 @@ if(args.Contains("--hotspot-check")){
     var adapter=await driver.Tunnel();
     var wifi=driver.Open(adapter).Read();
     Console.WriteLine($"READ ONLY: TUN name, address and profile matched. Hotspot capability enabled, state={wifi.State}, ICS={wifi.Source}, clients={wifi.Clients}");
+    if(args.Contains("--devices")&&wifi.State==WifiState.On){
+        var devices=await WindowsHotspot.Inspect(api,Guid.NewGuid().ToString("N"),PeerSnapshot.Empty);
+        Console.WriteLine($"READ ONLY: clients={devices.Items.Length}, unique IP={devices.Items.Count(p=>p.Address!="")}, source matched={devices.Items.Count(p=>p.Source!="")}, LAN proxy={devices.Port>0}");
+    }
     return;
 }
 if(args.Contains("--chat-check")){
@@ -48,6 +52,11 @@ using(var api=new Api(real)){
         Platforms=Platform.Catalog.Select(s=>s.Name).ToHashSet(),Processes=new(){{"example-direct.exe",false},{"example-proxy.exe",true}}}:new());
     Console.WriteLine($"READ ONLY: live groups {groups.Count}, {plan.Sources.Count} sources / {plan.Nodes.Count} nodes / {plan.AreaCount} regions, health {History.Health(providers,groups).Count}");
     Ensure(plan.Members[All].Length==plan.Nodes.Count,"incomplete full pool");
+    if(args.Contains("--routes")){
+        plan.Devices=[new("demo","192.168.137.11",plan.Members[All][0],PeerRule.Tag("test")+"111111111111"),
+            new("demo2","192.168.137.12",plan.Members.Keys.First(IsArea),PeerRule.Tag("test")+"222222222222")];
+        Ensure(!plan.Script.Contains("192.168.137.11")&&!plan.Script.Contains(PeerRule.Tag("test")),"device in global JS");
+    }
     var b=File.ReadAllBytes(Engine.Script(DefaultRoot));if(Encoding.UTF8.GetString(b).Contains("VergeQuality 2"))Console.WriteLine("3.0 backup: "+Engine.LegacyOriginal(DefaultRoot,b).Length);
     var mon=new MonitorData();var snap=await mon.Read(api,true);Console.WriteLine($"Flows {snap.Count}, recognized {snap.Flows.Count(f=>f.App!="未识别应用")}");
     if(args.Contains("--ip")){var info=await new ExitLookup().Get(api,rt,false);Console.WriteLine("IP lookup: "+(info.Text("ip")!=""));}
@@ -68,6 +77,7 @@ using(var api=new Api(real)){
 }
 Regression();
 await HotspotTests.Run();
+PeerTests.Verify();
 foreach(int length in new[]{0,71039,1048576,1048577}){
     int count=0;
     bool valid=await Speed.ReadPayload(new MemoryStream(new byte[length]),bytes=>count+=bytes,default);
@@ -261,8 +271,10 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
     local["mixed-port"]=mixed;local["allow-lan"]=false;local["find-process-mode"]="strict";
     local["rules"]=ArrayOf(["DOMAIN-KEYWORD,google,出口","DOMAIN-KEYWORD,ads,REJECT","DOMAIN-SUFFIX,internal.test,DIRECT","MATCH,出口"]);
     var opts=new Options{Platforms=["ChatGPT","GitHub","Gemini"]};
+    PeerRule? peer=null;
     async Task Configure(){
         var p=new Plan(root,opts);
+        if(peer!=null)p.Devices=[peer];
         var config=p.Merge(local,doc);
         int i=0;
         foreach(var provider in config["proxy-providers"]!.AsObject()){
@@ -273,6 +285,13 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
         foreach(var g in config.List("proxy-groups"))
             if(g.Text("type")=="url-test")g!["type"]="select";
         await api.Apply(config);
+        if(peer!=null){
+            var choices=await api.Groups();
+            Ensure(peer.Valid(choices),"peer choices: "+string.Join(" / ",choices[peer.Group].Strings("all")));
+            var rules=await api.Call("/rules");
+            Ensure(peer.Matches(rules),"peer rule: "+rules.List("rules").FirstOrDefault(r=>r.Text("proxy")==peer.Group));
+            await api.Choose(peer.Group,peer.Target);
+        }
         var names=p.Members[All];
         await api.Choose("出口","REJECT");
         await api.Choose("VQ4 · ChatGPT",names[0]);await api.Choose("VQ4 · GitHub",names[1]);
@@ -312,6 +331,35 @@ static async Task MatchTraffic(Api api,string root,JsonObject doc){
         await Configure();
         await Connect(first.LocalEndpoint.ToString()!,first,Routing.Direct,true);
         Console.WriteLine("4.3.1 PASS: loopback Mihomo chains for Gemini, ChatGPT, GitHub, process priority and direct");
+        opts.Processes.Clear();
+        var plan=new Plan(root,opts);
+        var group=PeerRule.Tag("fixture")+"000000000001";
+        peer=new("demo","127.0.0.1",plan.Members[All][1],group);
+        await Configure();
+        await Connect("example.com:443",second,group);
+        await Connect("chatgpt.com:443",first,"VQ4 · ChatGPT");
+        await api.Choose("出口",Menu);await api.Choose(Manual,plan.Members[All][0]);
+        await PeerRule.Release(api,await api.Groups(),[],"foreign");
+        Ensure((await api.Group(group)).Text("now")==peer.Target,"foreign group changed");
+        await PeerRule.Release(api,await api.Groups(),[peer],"fixture");
+        Ensure((await api.Group(group)).Text("now")==peer.Target,"active device released");
+        await PeerRule.Release(api,await api.Groups(),[],"fixture",new HashSet<string>{group});
+        await Connect("example.com:443",first,"出口");
+        peer=peer with{Target="DIRECT"};
+        await Configure();
+        await Connect(first.LocalEndpoint.ToString()!,first,group,true);
+        peer=peer with{Target=Prefix+"日本"};
+        await Configure();
+        await api.Choose(peer.Target,plan.Members[All][1]);
+        await Connect("example.com:443",second,group);
+        local["rules"]=ArrayOf(["DOMAIN-KEYWORD,ads,REJECT","MATCH,出口"]);
+        peer=peer with{Target="出口"};
+        await Configure();
+        await api.Choose("出口",Menu);
+        await Connect("example.com:443",second,group);
+        await PeerRule.Release(api,await api.Groups(),[],"fixture");
+        Ensure((await api.Group(group)).Text("now")=="PASS","quit did not release device");
+        Console.WriteLine("4.4.1 PASS: real loopback device node, platform precedence, PASS release, direct, region and main");
     }finally{await api.Apply(doc);}
 }
 

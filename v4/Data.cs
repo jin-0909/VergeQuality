@@ -174,7 +174,8 @@ internal sealed class Plan
     internal readonly Dictionary<string,string> Follow=new();
     public string Active="",Script="";
     public bool Valid;
-    static string Pattern(IEnumerable<string> names)=>"^(?:"+string.Join('|',names.Select(n=>Regex.Replace(n,@"[\\.^$*+?{}\[\]()|]",m=>"\\"+m.Value)))+")$";
+    internal PeerRule[] Devices=[];
+    internal static string Pattern(IEnumerable<string> names)=>"^(?:"+string.Join('|',names.Select(n=>Regex.Replace(n,@"[\\.^$*+?{}\[\]()|]",m=>"\\"+m.Value)))+")$";
     public Plan(){}
     public Plan(string root,Options? settings=null)
     {
@@ -284,7 +285,8 @@ internal sealed class Plan
         var c=cfg.DeepClone().AsObject();var main=Selector(c);var groups=c.List("proxy-groups");
         var remove=groups.FirstOrDefault(g=>g.Text("name")==Menu).Strings("proxies").Where(n=>n.StartsWith(Prefix)).ToHashSet();
         var pp=c["proxy-providers"] as JsonObject??new();
-        Routes.Merge(c,main,pp,remove.Count>0);
+        Ensure(Devices.Length==0||!groups.Any(g=>PeerRule.Managed(g.Text("name"))),"热点分组重名，请检查订阅。");
+        Routes.Merge(c,main,pp,remove.Count>0,Devices);
         foreach(var k in pp.Select(k=>k.Key).Where(ManagedKey).ToList())pp.Remove(k);
         foreach(var g in groups.ToArray())
         {
@@ -297,6 +299,7 @@ internal sealed class Plan
             if(g!["proxies"]!=null||n==main||follow)g["proxies"]=ArrayOf(g.Strings("proxies").Where(x=>x!=Menu).Concat((n==main||follow)&&Members.Count>0?[Menu]:Array.Empty<string>()));
         }
         foreach(var a in Additions)groups.Add(a!.DeepClone());
+        foreach(var device in Devices)groups.Add(device.Selector(this));
         foreach(var p in file?Providers:Inline)pp[p.Key]=p.Value!.DeepClone();
         c["proxy-providers"]=pp;c["mode"]=rt.Text("mode");c["log-level"]=rt.Text("log-level");
         if(c["tun"] is JsonObject tun&&rt["tun"]!=null)tun["enable"]=rt["tun"].Flag("enable");

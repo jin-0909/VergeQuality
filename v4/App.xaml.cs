@@ -52,6 +52,7 @@ public partial class App : Application {
         if(Program.Wake!.WaitOne(0))Open(0);
         long t=Environment.TickCount64;
         CheckHotspot(t);
+        CheckPeers(t);
         if(t>nextWatch&&!Busy){
             nextWatch=t+8000;
             if(State.Online!=Engine.ClashUp()||State.Old!=Engine.OldUp())nextSync=0;
@@ -84,7 +85,12 @@ public partial class App : Application {
         if(Busy){Paint();return;}
         try{
             var copy=JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(Options))!;
-            update(copy);copy.Store();Engine.Settings=copy;Run(action,value);
+            update(copy);copy.Store();Engine.Settings=copy;
+            if(action=="devices"){
+                if(!copy.DeviceRouting)Engine.Clients=PeerSnapshot.Empty;
+                nextPeers=0;
+            }
+            Run(action,value);
         }catch(Exception e){Engine.Log.Add(EventKind.偏好设置,e);notice=Engine.Message(e);Paint();}
     }
     internal void ToggleFeed(Subscription feed,bool enabled){
@@ -141,7 +147,8 @@ public partial class App : Application {
             if((action is "tun" or "proxy")&&!Quitting)State=await Task.Run(()=>Engine.Refresh());
         }
         finally{
-            Busy=false;nextSync=Environment.TickCount64+(State.Pending&&State.Warning==""?3000:State.Ready?60000:15000);
+            Busy=false;nextSync=peerSync?0:Environment.TickCount64+(State.Pending&&State.Warning==""?3000:State.Ready?60000:15000);
+            peerSync=false;
             if(State.Warning!=""&&State.Warning!=alerted&&!Quitting)Tray.Warn();
             else if(State.Warning=="")Reminders();
             alerted=State.Warning;
@@ -171,7 +178,9 @@ public partial class App : Application {
         if(!Program.Preview)await ReleaseHotspot();
         while(Busy)await Task.Delay(60);
         try{if(!Program.Preview)await Task.Run(Engine.Release);Engine.Log.Add(EventKind.退出);}
-        catch(Exception ex){Engine.Log.Add(EventKind.退出,ex,EventKind.交还内核);if(!Program.Silent)Native.Alert("内核无法连接，未能解除固定。请在 Clash 中检查当前地区的节点。");}
+        catch(Exception ex){Engine.Log.Add(EventKind.退出,ex,EventKind.交还内核);if(!Program.Silent)Native.Alert(Options.DeviceSalt==""?
+            "内核无法连接，未能解除固定。请在 Clash 中检查当前地区的节点。":
+            "未能确认设备线路和节点已释放。请在 Clash 中检查分组，必要时重新应用订阅。");}
         Tray.Dispose();panel?.Close();main.Close();Exit();
     }
     async void Preview(){
@@ -248,6 +257,13 @@ public partial class App : Application {
                 if(index==6||index==7)await Capture(main.Surface,index==6?"platforms":"processes");
             }
             await Capture(main.Surface,"settings");
+            Options.DeviceRouting=true;
+            Options.Devices["feed01"]=new("示例手机","region",Prefix+"美国");
+            Options.Devices["feed02"]=new("示例平板","direct");
+            Engine.Clients=new([new("feed01","192.168.137.21","TUN",3),new("feed02","192.168.137.36")],"example","192.168.137.1");
+            plan.Devices=PeerRule.Build(Options,Engine.Clients,plan,State.Main);
+            main.ShowDevices();await Task.Delay(350);await Capture(main.Surface,"devices");
+            main.ShowDevices(false);
             await main.DemoReport();await Task.Delay(260);await Capture(main.Surface,"diagnostics");
             State.Warning="系统代理：开启 → 关闭";State.Pending=true;State.Proxy=false;State.Managed=false;
             State.Status="网络设置有变化，请在运行总览确认";State.Reason=State.ProbeStatus="";

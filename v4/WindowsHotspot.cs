@@ -20,14 +20,35 @@ internal sealed class WindowsHotspot(Func<Api?> pipe):IWifiDriver
         Ensure(name!=""&&adapters.Length==1,"未找到正在工作的 Clash TUN 网卡，请检查 TUN。");
         return Guid.Parse(adapters[0].Id);
     }
-    public IWifiSession Open(Guid adapter){
+    public IWifiSession Open(Guid adapter)=>new Session(adapter,Manager(adapter));
+    static Tethering Manager(Guid adapter){
         var profile=NetworkInformation.GetConnectionProfiles().FirstOrDefault(p=>p.NetworkAdapter?.NetworkAdapterId==adapter&&
             p.GetNetworkConnectivityLevel()!=NetworkConnectivityLevel.None)??throw new Notice("Windows 尚未识别 TUN 网络，请稍后重试。");
         var capability=Tethering.GetTetheringCapabilityFromConnectionProfile(profile);
         Ensure(capability==TetheringCapability.Enabled,"Windows 不支持从当前 TUN 共享。请检查无线网卡、热点权限和组织策略。");
         // The single-profile overload uses this adapter as upstream and Wi-Fi as
         // downstream. Never fall back to GetInternetConnectionProfile (physical NIC).
-        return new Session(adapter,Tethering.CreateFromConnectionProfile(profile));
+        return Tethering.CreateFromConnectionProfile(profile);
+    }
+    internal static async Task<PeerSnapshot> Inspect(Api api,string salt,PeerSnapshot previous){
+        var adapter=await new WindowsHotspot(()=>api).Tunnel();
+        var manager=Manager(adapter);
+        Ensure(SharedSource(adapter,out var downstream)==WifiSource.Tunnel&&manager.TetheringOperationalState==TetheringOperationalState.On,
+            "请先开启热点绑定，核对 TUN 共享来源。");
+        var interfaces=NetworkInterface.GetAllNetworkInterfaces().Where(n=>n.OperationalStatus==OperationalStatus.Up).ToArray();
+        var lan=interfaces.SingleOrDefault(n=>Guid.TryParse(n.Id,out var id)&&id==downstream);
+        var gateway=lan?.GetIPProperties().UnicastAddresses.SingleOrDefault(a=>Peers.Private(a.Address.ToString()));
+        if(gateway==null)throw new Notice("未能核对热点内网地址，请稍后刷新。");
+        var other=interfaces.Where(n=>n!=lan).SelectMany(n=>n.GetIPProperties().UnicastAddresses)
+            .Where(a=>Peers.Private(a.Address.ToString())).ToArray();
+        var clients=manager.GetTetheringClients().Select(c=>new PeerInfo(c.MacAddress,
+            c.HostNames.Select(h=>h.CanonicalName).Where(Peers.Private).Distinct().ToArray())).ToArray();
+        long sampledAt=DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        var rt=await api.Call("/configs");
+        var flows=await api.Call("/connections");
+        var port=rt.Flag("allow-lan")?(rt.Num("mixed-port")>0?rt.Num("mixed-port"):rt.Num("port")):0;
+        return Peers.Read(salt,adapter+":"+downstream,gateway.Address.ToString(),gateway.PrefixLength,port,
+            clients,flows,previous,ip=>other.Any(a=>Peers.SameNetwork(ip,a.Address.ToString(),a.PrefixLength)),sampledAt);
     }
     sealed class Session(Guid adapter,Tethering manager):IWifiSession
     {
@@ -69,7 +90,9 @@ internal sealed class WindowsHotspot(Func<Api?> pipe):IWifiDriver
     }
     // ICS is a read-only cross-check. Some Windows installations restrict it
     // even though WinRT permits tethering. Never change sharing through COM.
-    internal static WifiSource SharedSource(Guid expected){
+    internal static WifiSource SharedSource(Guid expected)=>SharedSource(expected,out _);
+    static WifiSource SharedSource(Guid expected,out Guid downstream){
+        downstream=Guid.Empty;
         object? service=null;
         try{
             service=Activator.CreateInstance(Type.GetTypeFromProgID("HNetCfg.HNetShare",true)!);
@@ -80,9 +103,14 @@ internal sealed class WindowsHotspot(Func<Api?> pipe):IWifiDriver
                 try{
                     config=manager.INetSharingConfigurationForINetConnection[connection];
                     dynamic share=config;
-                    if(!(bool)share.SharingEnabled||(int)share.SharingConnectionType!=0)continue;
+                    if(!(bool)share.SharingEnabled)continue;
                     properties=manager.NetConnectionProps[connection];
-                    if(Guid.Parse((string)((dynamic)properties).Guid)!=expected)return WifiSource.Other;
+                    var id=Guid.Parse((string)((dynamic)properties).Guid);
+                    if((int)share.SharingConnectionType!=0){
+                        if(downstream!=Guid.Empty)return WifiSource.Other;
+                        downstream=id;continue;
+                    }
+                    if(id!=expected)return WifiSource.Other;
                     found=true;
                 }finally{Release(properties);Release(config);Release(connection);}
             }

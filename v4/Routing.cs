@@ -114,11 +114,11 @@ internal sealed class Routing
             config.rules=rules.slice(0,at).concat(added,rules.slice(at));
           }
         """.Replace("__GROUPS__",groups.ToJsonString()).Replace("__RULES__",JsonSerializer.Serialize(rules))+"\n";
-    internal void Merge(JsonObject cfg,string main,JsonObject providers,bool hadMenu){
+    internal void Merge(JsonObject cfg,string main,JsonObject providers,bool hadMenu,PeerRule[] devices){
         var list=cfg.List("proxy-groups");
         var original=cfg.Strings("rules").ToList();
         var existing=list.Where(g=>Reserved.Contains(g.Text("name"))).ToArray();
-        if(!Any&&existing.Length==0)return;
+        if(!Any&&existing.Length==0&&devices.Length==0)return;
         foreach(var group in existing){
             string name=group.Text("name");
             var owned=original.Where(r=>r.EndsWith(","+name,StringComparison.Ordinal)).ToArray();
@@ -142,7 +142,7 @@ internal sealed class Routing
         var ownedRules=cfg.Strings("rules").Where(r=>Reserved.Contains(r.Split(',')[^1])).ToArray();
         if(ownedRules.Any(r=>r.StartsWith("AND,",StringComparison.Ordinal)))
             Ensure(Insert(original.ToArray(),ownedRules.Select(Plain)).SequenceEqual(cfg.Strings("rules")),"保护规则已变化，请在 Clash 重新应用订阅。");
-        cfg["rules"]=ArrayOf(Insert(original.ToArray(),rules));
+        cfg["rules"]=ArrayOf(Insert(original.ToArray(),rules.Concat(devices.Select(x=>x.Rule))));
     }
     internal bool Matches(JsonObject live,Dictionary<string,JsonObject> nodes){
         if(!live.Select(x=>x.Key).Where(Reserved.Contains).ToHashSet().SetEquals(groups.Select(g=>g.Text("name"))))return false;

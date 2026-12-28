@@ -41,7 +41,7 @@ internal sealed partial class Dashboard:Window
         };
         Nav.SelectionChanged+=(_,e)=>{
             if(e.SelectedItem is NavigationViewItem item){
-                index=int.Parse(item.Tag.ToString()!);if(index!=5)ForgetReport();selected="";Heading.Text=item.Content.ToString();Scroll.ChangeView(null,0,null);Paint();
+                index=int.Parse(item.Tag.ToString()!);devicesPage=false;if(index!=5)ForgetReport();selected="";Heading.Text=item.Content.ToString();Scroll.ChangeView(null,0,null);Paint();
             }
         };
         AppWindow.Closing+=(_,e)=>{if(!app.Quitting){e.Cancel=true;ForgetReport();AppWindow.Hide();app.ResetMeter();}};
@@ -52,7 +52,7 @@ internal sealed partial class Dashboard:Window
         if(app.State.Warning!="")Scroll.ChangeView(null,0,null);
         Native.Show(this);app.Sample();
     }
-    void Reload(object s,RoutedEventArgs e)=>app.Run("refresh");
+    void Reload(object s,RoutedEventArgs e){if(devicesPage)app.RefreshDevices();else app.Run("refresh");}
     void Card(params UIElement[] elements)
     {
         var content=Stack(elements);content.Spacing=11;Body.Children.Add(new Border{Style=(Style)Shell.Resources["Card"],Child=content});
@@ -123,6 +123,8 @@ internal sealed partial class Dashboard:Window
             SubscriptionPage(v);
         }else if(index==6){
             RoutesPage(v);
+        }else if(devicesPage){
+            DevicePage(v);
         }else{
             var o=app.Options;
             var manage=Btn(v.Custom?"确认接管脚本":o.Disabled?"重新启用":"检查并同步",()=>Install(v),true);
@@ -132,11 +134,12 @@ internal sealed partial class Dashboard:Window
             var files=Btn("查看备份",()=>{if(Directory.Exists(Home))Process.Start(new ProcessStartInfo(Home){UseShellExecute=true});});
             files.IsEnabled=Directory.Exists(Home);
             var project=new Uri("https://github.com/jin-0909/VergeQuality");
-            Card(Row(Stack(H("Verge 优选   4.4.0"),
+            Card(Row(Stack(H("Verge 优选   4.4.1"),
                 new HyperlinkButton{Content=project.AbsoluteUri,NavigateUri=project,Padding=new Thickness(0)}),
                 new HyperlinkButton{Content="☆  欢迎点个 Star",NavigateUri=project}));
             Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause),Line(restore,files),
                 Note("暂停保留分组和规则。还原脚本会移除优选及应用分流。"));
+            Card(Entry("热点设备分流",o.DeviceRouting?$"已开启 · {app.Engine.Clients.Items.Length} 台在线 · {o.Devices.Count} 条偏好":"按设备选择主线路、地区、节点或直连",()=>ShowDevices()));
             DiagnosticsCard();
             Preferences(v,o);
             var install=Btn("选择目录",()=>Folder(false));var config=Btn("选择目录",()=>Folder(true));

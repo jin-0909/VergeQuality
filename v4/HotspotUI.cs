@@ -35,6 +35,8 @@ public partial class App
             var result=await Task.Run(()=>hotspot.Update(on));
             if(Quitting||!on.HasValue&&HotspotChanging)return;
             Sharing=result;
+            if(!result.Verified||result.Clients==0)UpdatePeers(PeerSnapshot.Empty);
+            if(on.HasValue||before.Clients!=result.Clients)nextPeers=0;
             if(result.Alert&&(result!=before||on.HasValue)){
                 Engine.Log.Add(EventKind.热点异常);
                 if(!on.HasValue||!main.VisibleNow&&panel?.VisibleNow!=true)Tray.HotspotWarning(result.Detail);
@@ -82,6 +84,7 @@ public partial class App
         if(!status.Enabled&&!State.Tun&&CanControl)body.Children.Add(Btn("开启 TUN 模式",()=>Run("tun","on")));
         if(compact){
             body.Spacing=10;
+            body.Children.Add(Btn("热点设备分流",()=>{Open(5);main.ShowDevices();}));
             if(status.Enabled&&State.Online)
                 body.Children.Add(Txt(ModeName(State.Mode)+(State.Region==""?"":" · 主线路 "+CountryName(State.Region)),14,true,false,true));
             body.Children.Add(Txt("设备连接电脑热点后共用 Clash 分流。名称和密码在 Windows 中设置。",13,false,true,true));
@@ -93,5 +96,5 @@ public partial class App
 
 internal sealed partial class Dashboard
 {
-    internal void RefreshHotspot(){if(index==0)Paint();else Status();}
+    internal void RefreshHotspot(){if(index is 0 or 5)Paint();else Status();}
 }

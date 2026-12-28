@@ -57,7 +57,7 @@ internal sealed class RouteMap
         }
     }
     internal static bool Eligible(string n,string main)=>n!=main&&n!=Menu&&n!="GLOBAL"&&!n.StartsWith(Prefix,StringComparison.Ordinal)&&
-        !Routing.Reserved.Contains(n)&&n is not ("DIRECT" or "REJECT" or "REJECT-DROP" or "PASS" or "COMPATIBLE");
+        !PeerRule.Managed(n)&&!Routing.Reserved.Contains(n)&&n is not ("DIRECT" or "REJECT" or "REJECT-DROP" or "PASS" or "COMPATIBLE");
     internal static string Domain(string text){
         string raw=text.Trim().TrimEnd('.');
         if(raw.Length is 0 or >253||raw.Any(c=>char.IsWhiteSpace(c)||"/\\:@?#".Contains(c)))return "";
@@ -89,6 +89,7 @@ internal sealed class RouteMap
     internal Prediction Lookup(string host){
         bool uncertain=false;
         foreach(var r in Rules){
+            if(PeerRule.Managed(r.Target))continue; // domain preview is for the host
             bool? match=Matches(r,host);
             if(match==null){uncertain=true;continue;}
             if(!match.Value)continue;

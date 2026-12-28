@@ -11,6 +11,9 @@ internal sealed class Options
     public bool ChatGuard{get;set;}=true;
     public HashSet<string> Platforms{get;set;}=[];
     public Dictionary<string,bool> Processes{get;set;}=new();
+    public bool DeviceRouting{get;set;}
+    public string DeviceSalt{get;set;}="";
+    public Dictionary<string,PeerPolicy> Devices{get;set;}=new();
     public Dictionary<string,ServicePolicy> ServicePrefs{get;set;}=new();
     public Dictionary<string,Dictionary<string,string>> Follow{get;set;}=new();
     public int ServiceLimit{get;set;}=576;
@@ -66,6 +69,7 @@ internal sealed partial class Engine
     public History History=Load<History>("scores.json");
     internal readonly Journal Log=new();
     public volatile Api? Pipe;
+    internal volatile PeerSnapshot Clients=PeerSnapshot.Empty;
     public readonly Gateways Switches=new();
     public readonly ExitLookup Lookup=new();
     public static bool TestMode=false;
@@ -160,6 +164,7 @@ internal sealed partial class Engine
         v.Version=version.Text("version");var groups=await api.Groups();var providers=await api.Providers();
         v.Stage=EventKind.解析订阅;
         var plan=v.Plan=new Plan(v.Root,Settings);var main=v.Main=Plan.Selector(cfg);
+        if(v.Mode=="rule"&&v.Tun)plan.Devices=PeerRule.Build(Settings,Clients,plan,main);
         if(plan.Quarantined||plan.Feeds.Values.Any(f=>f.Hold!=""))Log.Add(EventKind.订阅保护);
         Ensure(groups[main].Text("type")=="Selector","主策略组尚未就绪，请稍后重试。");
         v.Stage=EventKind.检查脚本;
@@ -179,6 +184,7 @@ internal sealed partial class Engine
         else if(v.Custom&&!(action=="install"&&value==digest))tip=legacy?"发现 3.0 脚本，请到设置确认接管。":"发现自定义脚本，请到设置确认是否备份替换。";
         else if(plan.Nodes.Count==0&&plan.Feeds.Count!=0)tip=plan.Quarantined?"订阅更新异常，已暂停同步，请检查订阅管理。":"暂无参与优选的线路，请在订阅管理中启用。";
         else if(!plan.Valid)tip="请选择含 proxies 节点列表的远程订阅。";
+        if(!v.Old&&record!=null)await PeerRule.Release(api,groups,tip==null?plan.Devices:[],Settings.DeviceSalt);
         if(!v.Old&&record!=null&&!conflict&&!Settings.Disabled&&!Settings.Paused&&plan.Nodes.Count==0&&!plan.Quarantined){
             v.Stage=EventKind.撤回配置;
             var empty=Encoding.UTF8.GetBytes(plan.Script);
@@ -229,7 +235,7 @@ internal sealed partial class Engine
             (groups[pair.Key].Text("now")==Menu||groups[pair.Key].Text("now")==pair.Value&&
                 (!groups[pair.Key].Strings("all").Contains(Menu)||edit is {Enable:true}&&edit.Group==pair.Key)))
             .ToDictionary();
-        bool needed=edit!=null||follow.Keys.Any(n=>!groups[n].Strings("all").Contains(Menu))||
+        bool needed=edit!=null||plan.Devices.Any(x=>!x.Valid(groups))||follow.Keys.Any(n=>!groups[n].Strings("all").Contains(Menu))||
             !plan.Matches(groups,providers)||!groups[main].Strings("all").Contains(Menu)||
             plan.Routes.Any&&!await plan.Routes.Applied(api);
         if(groups.Any(g=>Routing.Reserved.Contains(g.Key)))
@@ -332,6 +338,23 @@ internal sealed partial class Engine
             }
         }
         v.Stage=EventKind.核对状态;
+        if(plan.Devices.Length>0){
+            var live=await api.Call("/rules");
+            try{
+                var current=PeerRule.Build(Settings,Clients,plan,main);
+                Ensure(plan.Devices.All(d=>d.Valid(groups)&&current.Contains(d)&&d.Matches(live)),
+                    "热点设备或规则已变化，等待重新核对。");
+                foreach(var device in plan.Devices){
+                    if(groups[device.Group].Text("now")!=device.Target)await api.Choose(device.Group,device.Target);
+                }
+                groups=await api.Groups();
+                current=PeerRule.Build(Settings,Clients,plan,main);
+                Ensure(plan.Devices.All(d=>current.Contains(d)&&groups[d.Group].Text("now")==d.Target),"未能核对设备线路。");
+            }catch{
+                await PeerRule.Release(api,await api.Groups(),[],Settings.DeviceSalt);
+                throw;
+            }
+        }
         if(record!.Pending!="")Record(record with{LastHash=Hash(desired),Pending=""});
         if(Settings.Disabled){Settings.Paused=Settings.Disabled=false;Settings.RestoredConfig="";Settings.Store();}
         v.Installed=true;v.Custom=false;v.Ready=true;
@@ -432,7 +455,12 @@ internal sealed partial class Engine
             v.Total=members.Length;v.Live=live.Count;v.Scores=History.Rank(live);
         }
     }
-    public Task Release()=>ReleasePicks(true);
+    public async Task Release(){
+        try{
+            if(Settings.DeviceSalt!=""&&Pipe is {} api&&Record()!=null&&ClashUp())
+                await PeerRule.Release(api,await api.Groups(),[],Settings.DeviceSalt);
+        }finally{await ReleasePicks(true);}
+    }
     internal async Task ReleasePicks(bool includePlatforms)
     {
         Guard.Reset();
