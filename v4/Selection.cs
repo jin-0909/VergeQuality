@@ -5,6 +5,8 @@ internal sealed partial class Engine
 {
     // A test can supply deterministic outcomes without contacting any public host.
     internal Func<string,Task<bool>>? TestDelay {get;set;}
+    internal Func<string,Task<int>>? TestChat {get;set;}
+    internal Func<bool>? TestActive {get;set;}
     internal Func<bool> HasNetwork=NetworkInterface.GetIsNetworkAvailable;
     readonly Dictionary<string,long> retryAfter=new();
 
@@ -20,7 +22,11 @@ internal sealed partial class Engine
         }
         v.Managed=pin!="";
         var live=names.Where(v.Health.ContainsKey).Select(n=>v.Health[n]).ToList();
-        var candidates=v.Candidates=History.Shortlist(live,v.Node);
+        var primary=live.Where(s=>!plan.Backup(s.Node)&&!History.Cooldown.ContainsKey(s.Node)).ToList();
+        var preferred=primary.Count==0?live:primary;
+        var candidates=v.Candidates=History.Shortlist(preferred,v.Node);
+        bool protect=Settings.ChatGuard&&(!TestMode||TestChat!=null);
+        async Task<bool> BusyChat()=>TestActive?.Invoke()??Chat.InUse(await api.Call("/connections"),region);
         async Task<bool> Check(string name){
             ct.ThrowIfCancellationRequested();
             return TestDelay!=null?await TestDelay(name):await api.CheckNode(plan,name);
@@ -66,21 +72,28 @@ internal sealed partial class Engine
             return;
         }
         if(!failure){
-            v.ProbeStatus=await History.Probe(plan,region,v.Node,candidates,Settings.Budget,v.Core,cfg,ct);
+            var measurable=History.Shortlist(preferred.Where(s=>plan.CanProbe(s.Node)).ToList(),v.Node);
+            v.ProbeStatus=await History.Probe(plan,region,v.Node,measurable,Settings.Budget,v.Core,cfg,ct);
             v.Scores=History.Rank(live);
         }
-        var ranked=v.Scores.Where(s=>!History.Cooldown.ContainsKey(s.Node)).ToList();
-        var order=ranked.Select(s=>s.Node).Concat(candidates).Distinct().ToList();
+        var ranked=v.Scores.Where(s=>!History.Cooldown.ContainsKey(s.Node)&&(primary.Count==0||!plan.Backup(s.Node))).ToList();
+        var order=ranked.Select(s=>s.Node).Concat(candidates).Concat(live.OrderByDescending(s=>s.Base).Select(s=>s.Node))
+            .Distinct().OrderBy(plan.Backup).ToList();
         string[] Spare(string primary)=>order.Where(n=>n!=primary&&!History.Cooldown.ContainsKey(n)).Take(2).ToArray();
         v.Backups=Spare(pin!=""?pin:v.Node);
         string? best=History.Winner(ranked,v.Node);
+        if(primary.Count>0&&best==null&&live.Any(s=>plan.Backup(s.Node)))
+            best=candidates.Contains(pin)?pin:candidates.FirstOrDefault();
+        if(!failure&&protect&&(best??"")!=pin&&await BusyChat()){
+            v.Status="ChatGPT 正在使用本组，暂缓自动换线。";return;
+        }
         if(!failure&&best==null){
             if(pin!=""){await SetPin(null);History.Log(region,pin,v.Node,"有效评分已过期，交还内核");}
             v.Status="内核低延迟优选中";v.Reason="暂无可用综合分，等待下一轮测速。";return;
         }
         if(!failure&&best==pin){
             v.Status="综合优选中";
-            v.Reason=ranked[0].Node==pin?"当前节点综合分最高。":"落后不超过 4 分且 UDP 丢包低于 30%，保留当前线路。";
+            v.Reason=ranked.Count==0?"优先保留健康的主力线路。":ranked[0].Node==pin?"当前节点综合分最高。":"落后不超过 4 分且 UDP 丢包低于 30%，保留当前线路。";
             return;
         }
         if((!failure&&History.Now-History.LastSwitch<120)||
@@ -93,6 +106,18 @@ internal sealed partial class Engine
             if(!HasNetwork()||!await Check(target)){
                 if(HasNetwork()&&!failure){History.Cooldown[target]=History.Now+300;History.Store();}
                 continue;
+            }
+            if(protect){
+                int status=TestChat!=null?await TestChat(target):await Chat.Check(v.Core,cfg,plan,target,ct);
+                if(status!=200){
+                    retryAfter[region]=History.Now+300;
+                    v.Status="保留原线路：ChatGPT 检查"+(status==0?"未连通。":$"返回 HTTP {status}。");
+                    v.Reason="已暂停本组切换 5 分钟，请检查服务可用性。";
+                    History.Log(region,v.Node,v.Node,v.Status);return;
+                }
+                if(!failure&&await BusyChat()){
+                    v.Status="检测到 ChatGPT 会话，保留当前线路。";return;
+                }
             }
             if(failure){
                 if(await Check(pin)){
@@ -110,7 +135,7 @@ internal sealed partial class Engine
             if(ok&&confirmed[region].Text("now")==target){
                 History.LastSwitch=History.Now;
                 v.Reason=failure?"原线路连续复测失败，备用线路验证通过。":
-                    ranked[0].Node!=target?"分差在 4 分内，保持当前线路。":
+                    ranked.Count==0?"主力订阅已可用。":ranked[0].Node!=target?"分差在 4 分内，保持当前线路。":
                     target==original?"当前节点综合分最高，验证通过。":"按综合分选线，切换后验证通过。";
                 History.Log(region,failure?pin:original,target,v.Reason,failure);
                 v.Status=failure?"已切换至备用线路":"综合优选中";v.Backups=Spare(target);return;

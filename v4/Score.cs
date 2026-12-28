@@ -44,7 +44,7 @@ internal sealed class History
     {
         Calendar();
         foreach(var (n,t) in Cooldown.ToArray())if(t<=Now||!plan.Nodes.ContainsKey(n))Cooldown.Remove(n);
-        foreach(var (n,t) in Tests.ToArray())if(t.Fingerprint!=plan.Fingerprints.GetValueOrDefault(n)||Now-t.At>604800)Tests.Remove(n);
+        foreach(var (n,t) in Tests.ToArray())if((plan.Fingerprints.TryGetValue(n,out var fp)&&t.Fingerprint!=fp)||Now-t.At>604800)Tests.Remove(n);
         foreach(var (r,n) in Owned.ToArray())if(!plan.Members.TryGetValue(r,out var members)||!members.Contains(n))Owned.Remove(r);
         foreach(var r in Rounds.Keys.ToArray())if(!plan.Members.ContainsKey(r))Rounds.Remove(r);
     }
@@ -111,7 +111,7 @@ internal sealed class History
 internal static class Speed
 {
     const string Host="speed.cloudflare.com";
-    static int Free(bool udp)
+    internal static int Free(bool udp)
     {
         using var s=new Socket(AddressFamily.InterNetwork,udp?SocketType.Dgram:SocketType.Stream,udp?ProtocolType.Udp:ProtocolType.Tcp);
         s.Bind(new IPEndPoint(IPAddress.Loopback,0));return ((IPEndPoint)s.LocalEndPoint!).Port;

@@ -8,6 +8,13 @@ internal sealed class Options
     public bool Paused{get;set;}
     public bool Disabled{get;set;}
     public bool Guard{get;set;}=true;
+    public bool ChatGuard{get;set;}=true;
+    public bool Notify{get;set;}=true;
+    public bool PanelBlur{get;set;}
+    public Dictionary<string,SourcePolicy> Sources{get;set;}=new();
+    public Dictionary<string,NodePolicy> Lines{get;set;}=new();
+    public Dictionary<string,int> Counts{get;set;}=new();
+    public Dictionary<string,string> Notified{get;set;}=new();
     public int Budget{get;set;}=32;
     public string RestoredConfig{get;set;}="";
     public void Store()=>Save("options.json",this);
@@ -134,7 +141,7 @@ internal sealed partial class Engine
         Ensure(version.Flag("meta")&&rt["mode"]!=null,"不兼容的 Mihomo 内核。");
         v.Mode=rt.Text("mode");v.Tun=rt["tun"].Flag("enable");v.Proxy=Gateways.ProxyOn();v.Online=true;
         v.Version=version.Text("version");var groups=await api.Groups();var providers=await api.Providers();
-        var plan=v.Plan=new Plan(v.Root);var main=v.Main=Plan.Selector(cfg);
+        var plan=v.Plan=new Plan(v.Root,Settings);var main=v.Main=Plan.Selector(cfg);
         Ensure(groups[main].Text("type")=="Selector","主策略组尚未就绪，请稍后重试。");
         var path=Script(v.Root);
         Ensure(File.Exists(path)&&new FileInfo(path).LinkTarget==null&&new DirectoryInfo(Path.GetDirectoryName(path)!).LinkTarget==null,"全局脚本缺失或为链接，已停止自动写入。");
@@ -149,13 +156,18 @@ internal sealed partial class Engine
         else if(Settings.Disabled&&action!="install")tip="自动部署已停用，可在设置中重新启用。";
         else if(Settings.Paused&&!(action=="install"&&Settings.Disabled))tip="已暂停综合优选，内核独立运行。";
         else if(v.Custom&&!(action=="install"&&value==digest))tip=legacy?"发现 3.0 脚本，请到设置确认接管。":"发现自定义脚本，请到设置确认是否备份替换。";
+        else if(plan.Nodes.Count==0&&plan.Feeds.Count!=0)tip=plan.Quarantined?"订阅更新异常，已暂停同步，请检查订阅管理。":"暂无参与优选的线路，请在订阅管理中启用。";
         else if(!plan.Valid)tip="请选择含 proxies 节点列表的远程订阅。";
-        if(!v.Old&&record!=null&&!conflict&&!Settings.Disabled&&!Settings.Paused&&plan.Nodes.Count==0&&plan.Skipped.Count==0&&
-           !Yaml(Path.Combine(v.Root,"profiles.yaml")).List("items").Any(x=>x.Text("type")=="remote")){
+        if(!v.Old&&record!=null&&!conflict&&!Settings.Disabled&&!Settings.Paused&&plan.Nodes.Count==0&&!plan.Quarantined){
             var empty=Encoding.UTF8.GetBytes(plan.Script);
             if(groups[Menu]!=null){
                 var clean=plan.Merge(cfg,rt);await Speed.Verify(v.Core,v.Root,clean);
-                await Release();await api.Apply(clean);groups=await api.Groups();providers=await api.Providers();
+                await Release();
+                var choices=groups[main].Strings("all").Where(n=>n!=Menu).ToArray();
+                if(groups[main].Text("now")==Menu&&choices.Length>0)
+                    await api.Choose(main,choices.Contains(record.Previous)?record.Previous:choices[0]);
+                await api.Apply(clean);groups=await api.Groups();providers=await api.Providers();
+                Ensure(!groups.ContainsKey(Menu),"未能撤回优选分组，请检查内核。");
             }
             if(digest!=Hash(empty)){
                 Ensure(File.ReadAllBytes(path).SequenceEqual(before),"脚本已变化，停止同步。");
@@ -243,7 +255,7 @@ internal sealed partial class Engine
             if(plan.Members.ContainsKey(History.Region))await api.Choose(Menu,History.Region);
             await api.Choose(main,Menu);groups=await api.Groups();
         }
-        if(profileChanged||!Settings.Guard)Guard.Reset();
+        if(profileChanged||!Settings.Guard||needed)Guard.Reset();
         if(action is "accept" or "revert"){
             await ResolveChange(api,v,groups,action=="revert",value);
             rt=await api.Call("/configs");groups=await api.Groups();
@@ -258,6 +270,12 @@ internal sealed partial class Engine
             History.Log(area,previous,groups[area].Text("now"),"用户确认解除固定");
         }
         History.Clean(plan);History.Active=plan.Active;History.UsingMenu=groups[main].Text("now")==Menu;
+        bool changed=false;
+        foreach(var feed in plan.Feeds.Values.Where(f=>f.Issue==""&&f.Count>0)){
+            if(Settings.Counts.GetValueOrDefault(feed.Id)==feed.Count)continue;
+            Settings.Counts[feed.Id]=feed.Count;changed=true;
+        }
+        if(changed)Settings.Store();
         History.Region=groups[Menu].Text("now");History.Store();
         Describe(v,groups,providers);
         if(Settings.Guard&&Guard.Observe(ControlState.Read(v,groups),action)){

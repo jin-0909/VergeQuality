@@ -1,6 +1,6 @@
 # 第三方版权与许可
 
-VergeQuality 4.1.0 的原创部分采用 [MIT 许可证](LICENSE)。以下组件、服务和标识的权利归各自权利人所有。项目许可证不改变它们的条款。
+VergeQuality 4.2.0 的原创部分采用 [MIT 许可证](LICENSE)。以下组件、服务和标识的权利归各自权利人所有。项目许可证不改变它们的条款。
 
 ## 随源码提供的第三方材料
 
@@ -24,4 +24,4 @@ VergeQuality 4.1.0 的原创部分采用 [MIT 许可证](LICENSE)。以下组件
 
 [Clash Verge Rev](https://github.com/clash-verge-rev/clash-verge-rev) 和 [Mihomo](https://github.com/MetaCubeX/mihomo) 由使用者另行安装。助手通过本机接口、托盘菜单及独立进程与它们协作，仓库不包含它们的二进制文件。若另行打包这些项目，请单独核对相应版本的许可。
 
-IPQuery、Google 和 Cloudflare 提供的外部服务各自适用其服务条款和隐私政策，详见[隐私说明](PRIVACY.md)。预览截图中的第三方应用名称及图标仅用于说明界面；商标、图标等权利归各自权利人所有，不表示授权、合作或背书。
+IPQuery、Google、OpenAI 和 Cloudflare 提供的外部服务各自适用其服务条款和隐私政策，详见[隐私说明](PRIVACY.md)。预览截图中的第三方应用名称及图标仅用于说明界面；商标、图标等权利归各自权利人所有，不表示授权、合作或背书。

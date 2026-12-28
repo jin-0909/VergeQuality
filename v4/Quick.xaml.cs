@@ -19,15 +19,24 @@ internal sealed partial class Quick : Window
             };
             button.PointerExited+=(_,_)=>Status.Text=app.Message;
         }
-        if(OperatingSystem.IsWindowsVersionAtLeast(10,0,22000))SystemBackdrop=new DesktopAcrylicBackdrop();
-        else Shell.Background=(Brush)Application.Current.Resources["ApplicationPageBackgroundThemeBrush"];
         Native.Frameless(this);
+        Backdrop();
+        if(Program.Preview&&Environment.GetCommandLineArgs().Contains("--dark"))Shell.RequestedTheme=ElementTheme.Dark;
+        Shell.ActualThemeChanged+=(_,_)=>Native.MenuTheme(this,Shell.ActualTheme==ElementTheme.Dark);
+        Native.MenuTheme(this,Shell.ActualTheme==ElementTheme.Dark);
         Activated+=(_,e)=>{
             if(e.WindowActivationState==WindowActivationState.Deactivated&&VisibleNow&&!Program.Preview&&!VergeTray.Opening){
                 lost=Environment.TickCount64;HidePanel();
             }
         };
         AppWindow.Closing+=(_,e)=>{if(!app.Quitting){e.Cancel=true;HidePanel();}};
+    }
+    bool? blur;
+    void Backdrop(){
+        bool use=app.Options.PanelBlur&&OperatingSystem.IsWindowsVersionAtLeast(10,0,22000);
+        if(use!=blur){SystemBackdrop=use?new DesktopAcrylicBackdrop():null;blur=use;}
+        // Solid full-client fill avoids the diagonal DWM acrylic composition seam on some drivers.
+        MenuSurface.Visibility=use?Visibility.Collapsed:Visibility.Visible;
     }
     public void Toggle(){
         if(VisibleNow){HidePanel();return;}
@@ -43,6 +52,8 @@ internal sealed partial class Quick : Window
         b.Height=48;b.HorizontalAlignment=HorizontalAlignment.Stretch;b.Padding=new Thickness(0);b.CornerRadius=new CornerRadius(5);b.IsEnabled=enabled;
     }
     public void Paint(){
+        Backdrop();
+        if(section=="feeds")Navigate("feeds");
         var v=app.State;bool can=v.Ready&&!app.Busy;
         var loc=Location(v);Place.Text=loc!=""?loc:v.Region!=""?CountryName(v.Region):v.Online?ModeName(v.Mode):"等待连接";
         Node.Text=v.Node!=""?v.Node:v.Status;ToolTipService.SetToolTip(Node,Node.Text);
@@ -110,11 +121,21 @@ internal sealed partial class Quick : Window
             foreach(var (mode,detail) in new[]{("rule","根据订阅规则分流"),("global","使用全局策略组"),("direct","全部使用直连")})
                 Body.Children.Add(Entry(ModeName(mode),detail,()=>{Navigate("");app.Run("mode",mode);},mode==app.State.Mode?"\uE73E":"\uE76C"));
             Body.Children.Add(Txt("模式切换作用于运行中的内核。重载配置后以 Clash 设置为准。",12,false,true,true));
+        }else if(key=="feeds"){
+            SubTitle.Text="订阅管理";
+            Body.Children.Add(Txt("开关仅控制是否参与优选。暂停时在恢复后应用。",12,false,true,true));
+            if(app.State.Plan is {} plan)foreach(var f in plan.Feeds.Values){
+                var sw=new ToggleSwitch{MinWidth=44,OnContent="",OffContent="",IsOn=!f.Policy.Off,IsEnabled=!app.Busy};
+                sw.Toggled+=(_,_)=>app.ToggleFeed(f,sw.IsOn);
+                Body.Children.Add(Row(Stack(Txt(f.Title,14,true),Txt(f.State+" · "+f.Usage,12,false,true,true)),sw));
+            }
+            Body.Children.Add(Btn("打开订阅管理",()=>app.Open(4)));
         }else if(key=="apps"){SubTitle.Text="应用连接";ListApps(app.Last);app.Sample();}
     }
     void Back(object sender,RoutedEventArgs e)=>Navigate(selected!=""?"apps":"");
     void OnKey(object sender,Microsoft.UI.Xaml.Input.KeyRoutedEventArgs e){if(e.Key==Windows.System.VirtualKey.Escape)HidePanel();}
     void OpenMain(object s,RoutedEventArgs e)=>app.Open(0);
+    void Subscriptions(object s,RoutedEventArgs e)=>Navigate("feeds");
     void Settings(object s,RoutedEventArgs e)=>app.Open(5);
     void Countries(object s,RoutedEventArgs e){if(app.State.Mode=="rule")Navigate("regions");else Navigate("modes");}
     void Modes(object s,RoutedEventArgs e)=>Navigate("modes");

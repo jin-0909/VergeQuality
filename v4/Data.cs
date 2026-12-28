@@ -157,6 +157,11 @@ internal sealed class Plan
     public readonly Dictionary<string,JsonObject> Nodes=new();
     public readonly Dictionary<string,string> Fingerprints=new();
     public readonly Dictionary<string,string> ProviderOf=new(),SourceOf=new(),AreaOf=new();
+    public readonly Dictionary<string,Subscription> Feeds=new();
+    public readonly Dictionary<string,LineInfo> Inventory=new();
+    public bool Quarantined=>Feeds.Values.Any(f=>!f.Policy.Off&&f.Issue!="");
+    public bool Backup(string n)=>Inventory.TryGetValue(n,out var info)&&Feeds[info.Source].Policy.Reserve;
+    public bool CanProbe(string n)=>!Inventory.TryGetValue(n,out var info)||Feeds[info.Source].AcceptRate(info.Rate,true);
     public int AreaCount=>Members.Keys.Count(IsArea);
     public readonly Dictionary<string,string[]> Members=new();
     public readonly Dictionary<string,int> Sources=new();
@@ -167,37 +172,59 @@ internal sealed class Plan
     public bool Valid;
     static string Pattern(IEnumerable<string> names)=>"^(?:"+string.Join('|',names.Select(n=>Regex.Replace(n,@"[\\.^$*+?{}\[\]()|]",m=>"\\"+m.Value)))+")$";
     public Plan(){}
-    public Plan(string root)
+    public Plan(string root,Options? settings=null)
     {
+        settings??=new();
         var index=Yaml(Path.Combine(root,"profiles.yaml"));Active=index.Text("current");
         Ensure(index.List("items").Any(i=>i.Text("uid")=="Script"&&i.Text("file")=="Script.js"&&i.Text("type")=="script"),"请先在 Clash Verge 初始化全局脚本。");
         var buckets=new Dictionary<string,List<string>>();
-        foreach(var item in index.List("items").Where(i=>i.Text("type")=="remote"))
+        var labels=new HashSet<string>();
+        foreach(var item in index.List("items").OfType<JsonObject>().Where(i=>i.Text("type")=="remote"))
         {
             var uid=item.Text("uid");var tail=uid[^Math.Min(6,uid.Length)..];var file=item.Text("file");
             var label=Regex.Replace(item.Text("name").Trim(' ','"','\'','\\'),@"\.ya?ml$","",RegexOptions.IgnoreCase);
             label=Regex.Replace(label,@"[\x00-\x1f\[\]`]","").Trim();
             if(label.Length==0||Regex.IsMatch(label,@"[:/@?&=]|[A-Za-z\d_-]{25,}"))label="订阅-"+tail;
             if(label.Length>30)label=label[..30];
-            if(Sources.ContainsKey(label))label+="-"+tail;
-            while(Sources.ContainsKey(label))label+="+";
+            if(labels.Contains(label))label+="-"+tail;
+            while(!labels.Add(label))label+="+";
+            var feed=new Subscription(item,label,settings);
+            Ensure(uid!=""&&Feeds.TryAdd(uid,feed),"订阅标识缺失或重复，未同步。");
+            feed.Previous=settings.Counts.GetValueOrDefault(uid);
+            Valid|=Active==uid;
             var path=Path.Combine(root,"profiles",file);
-            if(!Regex.IsMatch(file,@"^[\w-]+\.ya?ml$",RegexOptions.IgnoreCase)||!File.Exists(path)||new FileInfo(path).LinkTarget!=null){Skipped.Add(label);continue;}
+            if(!Regex.IsMatch(file,@"^[\w-]+\.ya?ml$",RegexOptions.IgnoreCase)||!File.Exists(path)||new FileInfo(path).LinkTarget!=null){feed.Issue="订阅文件不可用";Skipped.Add(label);continue;}
             JsonArray proxies;
-            try {proxies=Yaml(path).List("proxies");}catch{Skipped.Add(label);continue;}
+            try {proxies=Yaml(path).List("proxies");}catch{feed.Issue="订阅解析失败";Skipped.Add(label);continue;}
+            feed.Inspect(proxies);
             var payload=new JsonArray();var names=new List<string>();var prefix="["+label+"] ";
+            var usable=new Dictionary<string,JsonObject>();
             foreach(var node in proxies.OfType<JsonObject>())
             {
                 string n=node.Text("name"), display=prefix+n;
                 if(string.IsNullOrWhiteSpace(n)||Nodes.ContainsKey(display)||node.Text("type")==""||node.Text("server")==""||node.Text("dialer-proxy")!=""||
                     Regex.IsMatch(n,@"[\x00-\x1f`]|剩余流量|剩餘流量|流量重置|距离下次重置|距離下次重置|套餐到期|订阅已过期|訂閱已過期|续费|續費|防失联|在线客服|售前/售后|大规模通报|到期时间|到期時間|流量用尽|订阅到期|官网地址|更新订阅|剩余天数|expire[sd]?[: ]|traffic left|://",RegexOptions.IgnoreCase)) continue;
+                usable.TryAdd(n,node);
+            }
+            feed.Count=usable.Count;
+            if(feed.Count==0)feed.Issue="没有有效节点";
+            else if(feed.Previous>=4&&feed.Count*2<feed.Previous)feed.Issue=$"节点骤减 {feed.Previous} → {feed.Count}";
+            foreach(var (n,node) in usable){
+                var display=prefix+n;var id=Hash(uid+"\n"+n);
+                var policy=settings.Lines.GetValueOrDefault(id)??new NodePolicy();
+                var rate=policy.Rate>=0?policy.Rate:Subscription.Rate(n);
+                string area=policy.Area!=""&&(policy.Area=="其他"||Regions.Any(row=>row[1]==policy.Area))?policy.Area:Region(n);
+                string reason=feed.Policy.Off?"订阅已停用":feed.Issue!=""?feed.Issue:feed.Hold!=""?feed.Hold:
+                    policy.Block?"已屏蔽":!feed.AcceptRate(rate,false)?"倍率限制":"";
+                Inventory[display]=new(display,id,uid,area,rate,policy,reason);
+                if(reason!="")continue;
                 Nodes.Add(display,node);Fingerprints.Add(display,Hash(uid+node.ToJsonString()));
-                names.Add(n);payload.Add(node.DeepClone());string area=Region(n);
+                names.Add(n);payload.Add(node.DeepClone());
                 SourceOf[display]=label;AreaOf[display]=area;
                 if(!buckets.ContainsKey(area))buckets[area]=new();buckets[area].Add(display);
             }
             if(names.Count==0){Skipped.Add(label);continue;}
-            Sources.Add(label,names.Count);Valid|=Active==uid;
+            feed.Included=names.Count;Sources.Add(label,names.Count);
             var key="VQ4-"+Hash(uid+label+payload.ToJsonString())[..16];
             foreach(var name in names)ProviderOf[prefix+name]=key;
             var provider=new JsonObject{["override"]=new JsonObject{["additional-prefix"]=prefix},["health-check"]=new JsonObject{

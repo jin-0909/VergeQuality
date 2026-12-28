@@ -20,6 +20,12 @@ internal sealed partial class Dashboard
     static string Stamp(long seconds)=>DateTimeOffset.FromUnixTimeSeconds(seconds).LocalDateTime.ToString("MM-dd HH:mm");
     static string Usage(View v,Options o)=>$"今日共享额度已用 {v.Used} / {o.Budget} MiB   ·   本月实际下载 {v.Downloaded/1048576d:F2} MiB";
     void Preferences(View v,Options o){
+        Card(Row(H("ChatGPT 连接保护"),Toggle(o.ChatGuard,on=>app.SavePolicy(x=>x.ChatGuard=on))),
+            Note("使用本组的会话进行中暂缓常规换线。切换到新候选前，独立检查 chatgpt.com/robots.txt，不发送账号或对话。失败时保留原线路。仅适用于助手自动选线。"));
+        Card(Row(H("订阅提醒"),Toggle(o.Notify,on=>app.SavePolicy(x=>x.Notify=on))),
+            Note("到期前 14 天、余量偏低或更新异常时提醒。用量来自 Clash 缓存，实际以服务商为准。"),
+            Row(H("快捷面板透明效果"),Toggle(o.PanelBlur,on=>app.SavePolicy(x=>x.PanelBlur=on))),
+            Note("默认使用实色菜单背景，避免部分显卡上的斜线。开启后使用系统亚克力效果。"));
         var guard=new ToggleSwitch{IsOn=o.Guard,OnContent="开启",OffContent="关闭",MinWidth=88};
         guard.Toggled+=(_,_)=>app.Run("guard",guard.IsOn?"on":"off");
         Card(Row(H("Clash 防误触提醒"),guard),
@@ -57,8 +63,8 @@ internal sealed partial class Dashboard
         if(v.Backups.Length!=0)overview.Children.Add(Note("备用  "+string.Join("  /  ",v.Backups)));
         overview.Spacing=7;
         Card(Row(H("当前线路"),Btn("测速设置",()=>Open(5),false,true)),overview,Note(Usage(v,app.Options)));
-        var filters=Filter(["当前组","全部线路","已评分","切换记录"],scope,"线路范围");
-        var sources=new[]{"全部订阅"}.Concat(plan?.Sources.Keys.AsEnumerable()??[]).ToArray();
+        var filters=Filter(["当前组","全部线路","已评分","切换记录","收藏","已屏蔽"],scope,"线路范围");
+        var sources=new[]{"全部订阅"}.Concat(plan?.Feeds.Values.Select(f=>f.Label)??[]).ToArray();
         if(!sources.Contains(source))source="";
         var from=Filter(sources,Math.Max(0,Array.IndexOf(sources,source)),"订阅来源");
         var order=Filter(["综合分优先","低延迟优先","下载优先","按名称"],sort,"排序");
@@ -77,12 +83,14 @@ internal sealed partial class Dashboard
             search.Visibility=hint.Visibility=logs?Visibility.Collapsed:Visibility.Visible;
             IEnumerable<string> range=scope switch{
                 0=>plan?.Members.GetValueOrDefault(v.Region)??[],
-                1=>plan?.Nodes.Keys.AsEnumerable()??[],
+                1=>plan?.Inventory.Keys.AsEnumerable()??[],
                 2=>scores.Keys,
+                4=>plan?.Inventory.Values.Where(x=>x.Policy.Favorite).Select(x=>x.Name)??[],
+                5=>plan?.Inventory.Values.Where(x=>x.Policy.Block).Select(x=>x.Name)??[],
                 _=>[]
             };
-            string Area(string n)=>plan?.AreaOf.GetValueOrDefault(n)??"";
-            range=range.Where(n=>(source==""||plan?.SourceOf.GetValueOrDefault(n)==source)&&
+            string Area(string n)=>plan?.Inventory.GetValueOrDefault(n)?.Area??plan?.AreaOf.GetValueOrDefault(n)??"";
+            range=range.Where(n=>(source==""||n.StartsWith("["+source+"] ",StringComparison.Ordinal))&&
                 (n.Contains(query,StringComparison.OrdinalIgnoreCase)||Area(n).Contains(query,StringComparison.OrdinalIgnoreCase)));
             var sorted=sort switch{
                 1=>range.OrderBy(n=>v.Health.GetValueOrDefault(n)?.Delay??double.MaxValue),
@@ -109,14 +117,22 @@ internal sealed partial class Dashboard
                 var health=v.Health.GetValueOrDefault(n);var s=scores.GetValueOrDefault(n);
                 string label=v.Node==n?"当前  ·  ":v.Backups.Contains(n)?"备用  ·  ":v.Candidates.Contains(n)?"候选  ·  ":"";
                 var use=Btn("手动选择",()=>ChooseNode(n),false,true);
-                use.IsEnabled=v.Ready&&v.Mode=="rule"&&!(v.Region==Manual&&v.Node==n);
-                var details=Stack(Row(Txt(label+n,14,true,false,true),Txt(StatusFor(n),13,true)));
-                var text=Area(n)+(health==null?"":$"   {health.Delay:F0} ms   ·   抖动 {health.Jitter:F1} ms");
+                var line=plan?.Inventory.GetValueOrDefault(n);
+                use.IsEnabled=v.Ready&&v.Mode=="rule"&&plan?.Nodes.ContainsKey(n)==true&&!(v.Region==Manual&&v.Node==n);
+                var details=Stack(Row(Txt(label+n,14,true,false,true),Txt(line is {Reason.Length:>0}?line.Reason:StatusFor(n),13,true)));
+                var text=Area(n)+"   ·   "+(line?.Rate is double rate?$"{rate:0.###}×":"倍率未知")+
+                    (health==null?"":$"   {health.Delay:F0} ms   ·   抖动 {health.Jitter:F1} ms");
                 if(v.Samples.TryGetValue(n,out var t))
                     text+=$"   ·   {t.Mbps:F2} Mbps   ·   UDP 丢包 {(t.Loss.HasValue?t.Loss.Value.ToString("P0"):"不可测")}   ·   {Stamp(t.At)}";
                 details.Children.Add(Note(text));
                 var pts=s==null?"":$"延迟 {s.DelayPoints:F1}   稳定 {s.Stability:F1}   下载 {s.DownloadPoints:F1}   UDP {s.UdpPoints:F1}";
-                details.Children.Add(Row(Note(pts),use));
+                var commands=Line();
+                if(line!=null){
+                    commands.Children.Add(Btn(line.Policy.Favorite?"★":"☆",()=>app.SavePolicy(o=>o.Lines[line.Id]=line.Policy with{Favorite=!line.Policy.Favorite}),false,true));
+                    commands.Children.Add(Btn("管理",()=>EditLine(line),false,true));
+                }
+                commands.Children.Add(use);
+                details.Children.Add(Row(Note(pts),commands));
                 items.Children.Add(new Border{Child=details,Padding=new Thickness(12,10,12,6),CornerRadius=new CornerRadius(6),
                     Background=(Brush)Application.Current.Resources["CardBackgroundFillColorDefaultBrush"]});
             }

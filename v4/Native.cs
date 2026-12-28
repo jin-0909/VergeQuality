@@ -29,6 +29,7 @@ internal sealed class Native : IDisposable
     [DllImport("user32.dll")]static extern int TrackPopupMenu(nint menu,uint flags,int x,int y,int reserved,nint hwnd,nint rect);
     [DllImport("user32.dll")]static extern bool DestroyMenu(nint menu);
     [DllImport("user32.dll")]static extern bool GetCursorPos(out Point p);
+    [DllImport("user32.dll")]static extern bool GetClientRect(nint h,out Rect r);
     [DllImport("user32.dll")]public static extern bool SetForegroundWindow(nint hwnd);
     [DllImport("user32.dll")]static extern nint GetWindowLongPtrW(nint hwnd,int index);
     [DllImport("user32.dll")]static extern nint SetWindowLongPtrW(nint hwnd,int index,nint value);
@@ -52,13 +53,19 @@ internal sealed class Native : IDisposable
     {
         activate=activated;var hwnd=WindowNative.GetWindowHandle(owner);
         data=new(){Size=Marshal.SizeOf<IconData>(),Window=hwnd,Id=1,Flags=7,Callback=0x8294,
-            Icon=Icon(),Tip="Verge 优选 4.1.0",Info="",Label=""};
+            Icon=Icon(),Tip="Verge 优选 4.2.0",Info="",Label=""};
         handler=Callback;SetWindowSubclass(hwnd,handler,1,0);Shell_NotifyIconW(0,ref data);
     }
-    public void Warn(){
+    int notificationPage=1;
+    public void Warn(int subscriptions=0){
         var note=data;note.Flags=16;note.InfoFlags=2;
+        notificationPage=subscriptions==0?1:4;
         note.Label="Verge 优选 · 网络设置变更";
         note.Info="检测到外部修改。点击查看差异，可接受变化或恢复上次状态。";
+        if(subscriptions!=0){
+            note.Label="Verge 优选 · 订阅提醒";
+            note.Info=$"{subscriptions} 个订阅需要关注。点击查看到期、用量或更新异常。";
+        }
         Shell_NotifyIconW(1,ref note);
     }
     nint Callback(nint h,uint message,nuint w,nint l,nuint id,nuint refData)
@@ -68,10 +75,10 @@ internal sealed class Native : IDisposable
             var old=data.Icon;data.Icon=Icon();Shell_NotifyIconW(1,ref data);DestroyIcon(old);
         }
         if(message==data.Callback){
-            if(l==0x405)activate(1);
+            if(l==0x405)activate(notificationPage);
             else if(l==0x202||l==0x401)activate(0);
             else if(l==0x205){
-                var menu=CreatePopupMenu();AppendMenuW(menu,0,1,"打开 Verge 优选");AppendMenuW(menu,0,2,"设置");
+                var menu=CreatePopupMenu();AppendMenuW(menu,0,1,"打开 Verge 优选");AppendMenuW(menu,0,4,"订阅管理");AppendMenuW(menu,0,2,"设置");
                 AppendMenuW(menu,0x800,0,"");AppendMenuW(menu,0,3,"退出并交还内核选线");
                 GetCursorPos(out var pos);SetForegroundWindow(h);
                 int action=TrackPopupMenu(menu,0x102,pos.X,pos.Y,0,h,0);DestroyMenu(menu);
@@ -85,12 +92,18 @@ internal sealed class Native : IDisposable
     {
         window.AppWindow.IsShownInSwitchers=false;
         var p=(OverlappedPresenter)window.AppWindow.Presenter;
-        p.IsMaximizable=p.IsMinimizable=p.IsResizable=false;p.SetBorderAndTitleBar(false,false);p.IsAlwaysOnTop=true;
+        p.IsMaximizable=p.IsMinimizable=p.IsResizable=false;p.SetBorderAndTitleBar(true,false);p.IsAlwaysOnTop=true;
         var h=WindowNative.GetWindowHandle(window);
         SetWindowLongPtrW(h,-20,(GetWindowLongPtrW(h,-20)|0x80)&~0x40000);
-        int rounded=2;DwmSetWindowAttribute(h,33,ref rounded,4);
+        int rounded=3,systemBorder=-1;
+        DwmSetWindowAttribute(h,33,ref rounded,4);
+        DwmSetWindowAttribute(h,34,ref systemBorder,4);
     }
     public static double Dpi(Window w)=>GetDpiForWindow(WindowNative.GetWindowHandle(w))/96d;
+    public static void MenuTheme(Window w,bool dark){
+        int theme=dark?1:0;
+        DwmSetWindowAttribute(WindowNative.GetWindowHandle(w),20,ref theme,4);
+    }
     public static void Show(Window w)
     {
         if(w.AppWindow.Presenter is OverlappedPresenter op&&op.State==OverlappedPresenterState.Minimized)op.Restore();
@@ -103,7 +116,14 @@ internal sealed class Native : IDisposable
         if(Shell_NotifyIconGetRect(ref icon,out var rect)==0){cursor.X=(rect.X+rect.R)/2;cursor.Y=(rect.Y+rect.B)/2;}
         var r=DisplayArea.GetFromPoint(new PointInt32(cursor.X,cursor.Y),DisplayAreaFallback.Primary).WorkArea;
         window.AppWindow.Move(new PointInt32(r.X+r.Width-400,r.Y+12));
-        var d=Dpi(window);var width=(int)(374*d);var height=Math.Min((int)(536*d),r.Height-(int)(20*d));
+        var d=Dpi(window);
+        var target=new SizeInt32((int)(368*d),Math.Min((int)(530*d),Math.Max(100,r.Height-(int)(32*d))));
+        window.AppWindow.ResizeClient(target);
+        var width=window.AppWindow.Size.Width;var height=window.AppWindow.Size.Height;
+        // ResizeClient can reserve a caption even though this presenter has no title bar.
+        if(GetClientRect(WindowNative.GetWindowHandle(window),out var actual)){
+            width+=target.Width-actual.R;height+=target.Height-actual.B;
+        }
         var margin=(int)(10*d);
         int x=Math.Clamp(cursor.X-width/2,r.X+margin,Math.Max(r.X+margin,r.X+r.Width-width-margin));
         int y=cursor.Y<r.Y+20?r.Y+margin:r.Y+r.Height-height-margin;

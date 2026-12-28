@@ -19,7 +19,7 @@
         <NavigationViewItem Content="应用连接" Tag="1"><NavigationViewItem.Icon><FontIcon Glyph="&#xECAA;"/></NavigationViewItem.Icon></NavigationViewItem>
         <NavigationViewItem Content="国家和地区" Tag="2"><NavigationViewItem.Icon><FontIcon Glyph="&#xE774;"/></NavigationViewItem.Icon></NavigationViewItem>
         <NavigationViewItem Content="节点评分" Tag="3"><NavigationViewItem.Icon><FontIcon Glyph="&#xE9D9;"/></NavigationViewItem.Icon></NavigationViewItem>
-        <NavigationViewItem Content="订阅来源" Tag="4"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8F1;"/></NavigationViewItem.Icon></NavigationViewItem>
+        <NavigationViewItem Content="订阅管理" Tag="4"><NavigationViewItem.Icon><FontIcon Glyph="&#xE8F1;"/></NavigationViewItem.Icon></NavigationViewItem>
       </NavigationView.MenuItems>
       <NavigationView.FooterMenuItems><NavigationViewItem Content="设置" Tag="5" Icon="Setting"/></NavigationView.FooterMenuItems>
       <Grid x:Name="ContentArea" RowDefinitions="Auto,*" Padding="24,20,18,0">

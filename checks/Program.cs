@@ -4,6 +4,20 @@ Console.OutputEncoding=Encoding.UTF8;
 var exe=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),"Clash Verge","verge-mihomo.exe");
 if(!args.Contains("--isolated")){
 var real=Yaml(Path.Combine(DefaultRoot,"clash-verge.yaml"));
+if(args.Contains("--chat-check")){
+    using var api=new Api(real);
+    var groups=await api.Groups();var plan=new Plan(DefaultRoot);
+    var region=groups[Menu].Text("now");
+    var recent=Load<History>("scores.json").Changes.Take(2).Select((log,i)=>("pick"+i,log.To));
+    var sessions=(await api.Call("/connections")).List("connections").Where(c=>Chat.Host(c?["metadata"].Text("host")??"")&&c.Strings("chains").Contains(region))
+        .Select(c=>c.Strings("chains").First()).Distinct().Take(2).Select((name,i)=>("active"+i,name));
+    foreach(var (role,name) in recent.Concat(sessions).Append(("current",groups[region].Text("now"))).DistinctBy(x=>x.Item2).Where(x=>plan.Nodes.ContainsKey(x.Item2))){
+        var check=await Chat.Check(exe,real,plan,name,default);
+        int page=check==200?await Chat.Check(exe,real,plan,name,default,"/"):0;
+        Console.WriteLine($"{role}: robots={check}, home={page}");
+    }
+    return;
+}
 if(args.Contains("--inspect-switches")){
     var view=new View{Install=Path.GetDirectoryName(exe)!,Root=DefaultRoot};
     using var live=new Api(real);
@@ -72,6 +86,7 @@ try{
     }
     await Test();var api=e.Pipe!;
     await Upgrade(api,e,doc,root,orig);
+    await Feeds(e,api,root);
     Populate(3);await Test();
     var full=await Test("region",All);
     var plan=full.Plan!;
@@ -136,6 +151,11 @@ try{
 }finally{Speed.Stop(core);Directory.Delete(tmp,true);}
 
 static void Regression(){
+    Ensure(Subscription.Rate("日本 01 · 0.5x")==.5&&Subscription.Rate("2倍率")==2&&Subscription.Rate("香港 x3")==3&&
+        Subscription.Rate("BGP 01")==null&&Subscription.Rate("美国 1.5倍")==1.5,"multiplier");
+    Ensure(Subscription.NextReset(31,new(2028,2,4))==new DateTime(2028,2,29),"short month");
+    Ensure(Chat.Host("cdn.chatgpt.com")&&Chat.Host("api.openai.com")&&!Chat.Host("notopenai.com"),"domain boundary");
+    Ensure(Chat.InUse(JsonNode.Parse("""{"connections":[{"metadata":{"host":"chatgpt.com"},"chains":["JP","test"]}]}""")!.AsObject(),"test"),"chat session");
     int total=0;
     foreach(var (name,expected,count,ai) in new[]{("🇺🇸 美国","美国",12,12),("🇯🇵 日本","日本",19,16),("🇰🇷 韩国","韩国",11,8),
         ("🇸🇬 新加坡","新加坡",11,8),("香港","香港",8,0),("其他","其他",11,0)})
@@ -206,7 +226,63 @@ static async Task Failover(Api api,Engine e,Plan plan,string[] names,JsonObject 
     Ensure((await Run(n=>n==b?++tries==1:n==c)).Pin==c,"second backup");
     tries=0;int first=0;
     Ensure((await Run(n=>n==a?++first>=4:n==b&&++tries==1)).Pin==a,"rollback");
+    e.TestChat=n=>Task.FromResult(403);
+    e.TestActive=()=>true;
+    e.History.LastSwitch=0;
+    e.History.Tests[b]=new(History.Now,60,.1,plan.Fingerprints[b]);
+    e.History.Rounds[All]=History.Now;
+    e.History.Cooldown.Clear();
+    var view=new View{Main="出口",Mode="rule",Plan=plan,Region=All,Pin=a,Node=a,Proxy=Gateways.ProxyOn(),
+        Health=new(){{a,new(a,120,11,20)},{b,new(b,20,1,44)}}};
+    e.TestDelay=_=>Task.FromResult(true);
+    await e.Optimize(api,view,new(),names,default);
+    Ensure(view.Status.Contains("ChatGPT")&&view.Pin==a,"active GPT session switched");
+    e.TestActive=()=>false;
+    await e.Optimize(api,view,new(),names,default);
+    Ensure(view.Status.Contains("403")&&(await api.Group(All)).Text("fixed")==a,"403 did not prevent switch");
+    e.TestChat=null;e.TestActive=null;
+    Console.WriteLine("4.2 PASS: active ChatGPT session and rejected candidate retained original pin");
     await e.Release();e.TestDelay=null;stop.Cancel();await server;
+}
+static async Task Feeds(Engine e,Api api,string root){
+    var idx=Path.Combine(root,"profiles.yaml");
+    var original=File.ReadAllBytes(idx);var index=Yaml(idx);
+    var file=Path.Combine(root,"profiles","R0.yaml");
+    var data=File.ReadAllBytes(file);
+    var item=index.List("items")[1]!;
+    item["extra"]=new JsonObject{["upload"]=300,["download"]=650,["total"]=1000,["expire"]=History.Now+86400};
+    item["updated"]=History.Now;
+    File.WriteAllText(idx,index.ToJsonString());
+    var local=new Plan(root,e.Settings);
+    var f=local.Feeds["R0"];var a=local.Inventory.Values.First(x=>x.Source=="R0");
+    Ensure(f.Used==950&&f.Total==1000&&f.Alert!=""&&local.Feeds["R1"].Left==null,"metadata");
+    e.Settings.Sources["R0"]=new(Off:true);
+    var v=await e.Refresh("policy");
+    Ensure(v.Ready&&v.Plan!.Nodes.Count==1&&!v.Plan.Nodes.ContainsKey(a.Name)&&
+        !(await api.Group(All)).Strings("all").Contains(a.Name),"disable current source");
+    e.Settings.Sources["R1"]=new(Off:true);
+    v=await e.Refresh("policy");
+    Ensure(!v.Ready&&!(await api.Groups()).ContainsKey(Menu),"all disabled");
+    e.Settings.Sources.Clear();
+    e.Settings.Sources["R0"]=new(ProtectAt:5);
+    v=await e.Refresh("policy");Ensure(v.Ready&&v.Plan!.Nodes.Count==1,"quota protection");
+    e.Settings.Sources["R0"]=new(Reserve:true,MaxRate:3,ProbeRate:1);
+    e.Settings.Lines[a.Id]=new(true,false,"韩国",2);
+    v=await e.Refresh("policy");var p=v.Plan!;
+    Ensure(v.Ready&&p.Backup(a.Name)&&p.Inventory[a.Name].Policy.Favorite&&!p.CanProbe(a.Name)&&
+        p.Members[Prefix+"韩国"].Contains(a.Name),"node overrides");
+    e.Settings.Sources["R0"]=new(MaxRate:1);
+    Ensure((await e.Refresh("policy")).Plan!.Nodes.Count==1,"rate cap");
+    e.Settings.Sources.Clear();e.Settings.Lines[a.Id]=new(Block:true);
+    Ensure(!(await e.Refresh("policy")).Plan!.Nodes.ContainsKey(a.Name),"blocked");
+    e.Settings.Lines.Clear();e.Settings.Counts["R0"]=10;
+    v=await e.Refresh("policy");Ensure(v.Ready&&v.Plan!.Quarantined&&v.Plan.Nodes.Count==1,"quarantine");
+    e.Settings.Counts["R0"]=1;e.Settings.Sources["R0"]=new(Expiry:History.Now-5);
+    Ensure((await e.Refresh("policy")).Plan!.Nodes.Count==1,"expired");
+    Ensure(File.ReadAllBytes(file).SequenceEqual(data)&&File.ReadAllText(idx)==index.ToJsonString(),"original subscription touched");
+    File.WriteAllBytes(idx,original);e.Settings.Sources.Clear();e.Settings.Store();
+    v=await e.Refresh("policy");Ensure(v.Ready&&v.Plan!.Nodes.Count==2,"enable all");
+    Console.WriteLine("4.2 PASS: usage, expiry, disable one/all, recovery, filters, manual region, favorites, quarantine, original subscription intact");
 }
 static async Task Upgrade(Api api,Engine engine,JsonObject doc,string root,string original){
     var plan=new Plan(root);string jp=Prefix+"日本";

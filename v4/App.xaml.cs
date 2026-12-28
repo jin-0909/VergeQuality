@@ -63,9 +63,31 @@ public partial class App : Application {
         if(Quitting)return;
         if(id==0){panel??=new Quick(this);panel.Toggle();}
         if(id==1)Open(0);if(id==2)Open(5);if(id==3)Quit();
+        if(id==4)Open(4);
     }
     internal void Open(int page){panel?.HidePanel();main.Open(page);}
     internal void Picker(){panel?.HidePanel();main.Picker();}
+    internal void SavePolicy(Action<Options> update){
+        if(Busy||Quitting||Program.Preview)return;
+        try{
+            var copy=JsonSerializer.Deserialize<Options>(JsonSerializer.Serialize(Options))!;
+            update(copy);copy.Store();Engine.Settings=copy;Run("policy");
+        }catch(Exception e){notice=Engine.Message(e);Paint();}
+    }
+    internal void ToggleFeed(Subscription feed,bool enabled){
+        SavePolicy(o=>o.Sources[feed.Id]=feed.Policy with{Off=!enabled});
+    }
+    void Reminders(){
+        if(!Options.Notify||State.Plan==null||Quitting)return;
+        int due=0;
+        foreach(var f in State.Plan.Feeds.Values){
+            if(f.Alert=="")continue;
+            var key=$"{DateTime.Today:yyyyMMdd}:{(f.Issue!=""?"issue":f.Hold!=""?"hold":"warn")}";
+            if(Options.Notified.GetValueOrDefault(f.Id)==key)continue;
+            Options.Notified[f.Id]=key;due++;
+        }
+        if(due>0){Tray.Warn(due);try{Options.Store();}catch{notice="订阅提醒记录未保存。";}}
+    }
     internal void Mask(){if(Busy)return;Options.Private=!Options.Private;if(!Program.Preview)Options.Store();Paint();}
     void Paint(){if(main.VisibleNow)main.Paint();if(panel?.VisibleNow==true)panel.Paint();}
     internal async void Run(string action="",string value=""){
@@ -96,6 +118,7 @@ public partial class App : Application {
         finally{
             Busy=false;nextSync=Environment.TickCount64+(State.Pending&&State.Warning==""?3000:State.Ready?60000:15000);
             if(State.Warning!=""&&State.Warning!=alerted&&!Quitting)Tray.Warn();
+            else if(State.Warning=="")Reminders();
             alerted=State.Warning;
             if(!Quitting)Paint();
         }
@@ -128,10 +151,21 @@ public partial class App : Application {
     async void Preview(){
         try{
             var plan=new Plan();plan.Sources.Add("示例机场",12);plan.Sources.Add("示例订阅",12);
+            int j=0;
+            foreach(var label in plan.Sources.Keys){
+                plan.Feeds[label]=new(){Id=label,Label=label,Updated=History.Now-2700,Count=12,Included=12,
+                    Total=200L<<30,Used=(j==0?65L:186L)<<30,Expiry=History.Now+(j==0?75:9)*86400,
+                    Reset=DateTime.Today.AddDays(4+j),Policy=new(Reserve:j==1)};
+                j++;
+            }
+            plan.Active="示例机场";
             foreach(var area in new[]{"日本","新加坡","香港","美国"}){
                 var nodes=Enumerable.Range(1,6).Select(i=>$"[{(i%2==0?"示例机场":"示例订阅")}] {area}高速 {i:00} · BGP").ToArray();
                 plan.Members[Prefix+area]=nodes;
-                foreach(var n in nodes){plan.Nodes[n]=new();plan.AreaOf[n]=area;plan.SourceOf[n]=n.Split(']')[0][1..];}
+                foreach(var n in nodes){
+                    plan.Nodes[n]=new();plan.AreaOf[n]=area;plan.SourceOf[n]=n.Split(']')[0][1..];
+                    plan.Inventory[n]=new(n,n,plan.SourceOf[n],area,1,new(Favorite:n.Contains("04")),"");
+                }
             }
             foreach(string group in new[]{All,Fast,Manual})plan.Members[group]=plan.Nodes.Keys.ToArray();
             State=new(){Region=Prefix+"日本",Node="[示例机场] 日本高速 04 · BGP",Ready=true,Installed=true,Managed=true,Mode="rule",
@@ -156,10 +190,12 @@ public partial class App : Application {
             await Task.Delay(250);await Capture(panel!.Surface,"quick");
             panel.TestHover();await Task.Delay(250);await Capture(panel.Surface,"hover");
             panel.TestPage("apps",false);await Task.Delay(380);panel.Traffic(Last);await Capture(panel.Surface,"connections");
+            panel.TestPage("feeds");await Task.Delay(280);await Capture(panel.Surface,"feeds");
             panel.TestPage("modes");panel.TestPage("regions");panel.HidePanel();
             foreach(int index in new[]{1,2,3,4,5}){
                 Open(index);await Task.Delay(280);
                 if(index==2||index==3)await Capture(main.Surface,index==2?"regions":"scores");
+                if(index==4)await Capture(main.Surface,"subscriptions");
             }
             await Capture(main.Surface,"settings");
             State.Warning="系统代理：开启 → 关闭";State.Pending=true;State.Proxy=false;State.Managed=false;
