@@ -7,7 +7,8 @@ internal sealed record Prediction(RouteRule? Rule,string[] Chain,bool Uncertain,
     internal string Path=>string.Join(" → ",Chain);
     internal string Exit=>Cycle?"循环引用":Chain.LastOrDefault()??"待确认";
 }
-internal sealed record FollowChange(string Profile,string Group,string Previous,bool Enable,string[] Affected);
+internal sealed record FollowChange(string Profile,string Group,string Previous,bool Enable,string[] Affected,
+    string Current,bool Retry,bool HasMenu);
 
 // One read-only snapshot. Domain predictions never resolve DNS or send requests.
 internal sealed class RouteMap
@@ -105,6 +106,21 @@ internal sealed class RouteMap
     }
     internal string[] Affected(string group)=>Groups.Where(n=>n!=group&&Trace(n).Chain.Contains(group)).Order().ToArray();
     internal bool Follows(string group)=>Trace(group).Chain.Contains(Menu);
+    internal bool Attached(string name)=>Now.GetValueOrDefault(name)==Menu&&HasMenu(name);
+    internal bool HasMenu(string name)=>Choices.TryGetValue(name,out var options)&&options.Contains(Menu);
+    internal string[] Interrupted=>Saved.Keys.Where(n=>!Attached(n)).ToArray();
+    internal int RuleCount(string name)=>Rules.Count(r=>r.Target==name);
+    internal string Interruption(string name)=>$"{name} 跟随中断 · {RuleCount(name)} 条规则直接指向此组";
+    internal bool Restorable(string name){
+        var path=Trace(name);
+        return Choices.ContainsKey(name)&&Now.ContainsKey(name)&&Eligible(name,Main)&&
+            !path.Cycle&&!Trace(Menu).Chain.Contains(name)&&!Trace(Menu).Cycle&&
+            path.Exit is not ("DIRECT" or "REJECT" or "REJECT-DROP" or "REJECT-TINYGIF" or "PASS" or "COMPATIBLE");
+    }
+    internal bool Changed(JsonObject live)=>Saved.Keys.Any(n=>
+        live[n].Text("now")!=Now.GetValueOrDefault(n,"")||
+        (live[n].Text("type")=="Selector"&&Eligible(n,Main))!=Choices.ContainsKey(n)||
+        Choices.ContainsKey(n)&&HasMenu(n)!=live[n].Strings("all").Contains(Menu));
     internal string Impact(){
         bool moves(Prediction p)=>p.Chain.Any(x=>x==Main||x==Menu);
         var items=Groups.Where(Now.ContainsKey).Select(n=>(Name:n,Moves:moves(Trace(n)))).ToList();
@@ -121,12 +137,11 @@ internal sealed class RouteMap
     }
     internal FollowChange Change(string name,bool enable){
         Ensure(Eligible(name,Main),"该组不支持接管。");
+        bool saved=Saved.ContainsKey(name);
         if(enable){
-            Ensure(Choices.ContainsKey(name)&&Now.ContainsKey(name)&&!Saved.ContainsKey(name)&&!Follows(name)&&
-                !Trace(name).Cycle&&!Trace(Menu).Chain.Contains(name)&&!Trace(Menu).Cycle,"该组已跟随或可能产生循环。");
-            Ensure(Trace(name).Exit is not ("DIRECT" or "REJECT" or "REJECT-DROP" or "PASS"),"保留直连或拦截策略。");
-        }else Ensure(Saved.ContainsKey(name),"该组未接管。");
-        return new(Profile,name,enable?Now[name]:Saved[name],enable,Affected(name));
+            Ensure(Restorable(name)&&(saved?!Attached(name):!Follows(name)),"该组已跟随、不可用、存在循环或需要保留直连与拦截。");
+        }else Ensure(saved,"该组未接管。");
+        return new(Profile,name,saved?Saved[name]:Now[name],enable,Affected(name),Now.GetValueOrDefault(name,""),saved&&enable,HasMenu(name));
     }
     internal string Summary(Platform site,Plan plan){
         var prediction=Lookup(site.Host);

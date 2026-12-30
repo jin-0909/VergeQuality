@@ -53,10 +53,16 @@ internal sealed class Native : IDisposable
     {
         activate=activated;var hwnd=WindowNative.GetWindowHandle(owner);
         data=new(){Size=Marshal.SizeOf<IconData>(),Window=hwnd,Id=1,Flags=7,Callback=0x8294,
-            Icon=Icon(),Tip="Verge 优选 4.4.1",Info="",Label=""};
+            Icon=Icon(),Tip="Verge 优选 4.4.2",Info="",Label=""};
         handler=Callback;SetWindowSubclass(hwnd,handler,1,0);Shell_NotifyIconW(0,ref data);
     }
     int notificationPage=1;
+    public void FollowWarning(int count){
+        var note=data;note.Flags=16;note.InfoFlags=2;notificationPage=6;
+        note.Label="Verge 优选 · 跟随中断";
+        note.Info=$"{count} 个策略组未选中优选。点击核对或恢复跟随。";
+        Shell_NotifyIconW(1,ref note);
+    }
     public void HotspotWarning(string message){
         var note=data;note.Flags=16;note.InfoFlags=2;notificationPage=5;
         note.Label="Verge 优选 · 热点绑定";note.Info=message;

@@ -11,7 +11,7 @@ internal enum EventKind
     综合选线,测速,候选复测失败,自动固定,故障转移,验证回退,交还内核,保护暂缓,服务检查,
     查询出口,配置冲突,等待内核,订阅保护,监视设置,无健康线路,备选耗尽,原线路恢复,
     测速额度用尽,下载未完成,UDP无回包,选择待机,线路冷却,操作开始,网络不可用,专线测试,专线切换,专线设置,
-    热点绑定,热点解除,热点异常
+    热点绑定,热点解除,热点异常,策略组设置,跟随判断,跟随回读
 }
 
 internal enum Fault
@@ -42,8 +42,13 @@ internal sealed record HealthSummary(int Mode,bool Proxy,bool Tun,int Management
     }
 }
 
+internal enum FollowReason { 保持跟随,重载后首项回退,保留当前选择,组不可用,保护原策略,启用跟随,取消跟随,恢复跟随,已跟随,跟随中断,已解除 }
+internal sealed record FollowInfo(uint Group,FollowReason Reason,bool Offered,bool Selected,bool Original,bool First,int Rules){
+    public override string ToString()=>$"组 #{Group:X8} · {Reason} · 入口{(Offered?"有":"无")} 选中{(Selected?"是":"否")} "+
+        $"原选择{(Original?"是":"否")} 首项{(First?"是":"否")} · {Rules} 条规则";
+}
 internal sealed record JournalEntry(long At,EventKind Kind,EventKind Stage=default,Fault Error=default,
-    int Code=0,int Http=0,int ElapsedMs=0,HealthSummary? Summary=null)
+    int Code=0,int Http=0,int ElapsedMs=0,HealthSummary? Summary=null,FollowInfo? Follow=null)
 {
     internal string Format(){
         var stamp=DateTimeOffset.FromUnixTimeMilliseconds(At).ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss.fff zzz",CultureInfo.InvariantCulture);
@@ -53,6 +58,7 @@ internal sealed record JournalEntry(long At,EventKind Kind,EventKind Stage=defau
         if(Http is >=100 and <=599)text+="  HTTP "+Http;
         else if(Kind==EventKind.服务检查)text+="  无响应";
         if(ElapsedMs>0)text+=$"  {ElapsedMs} ms";
+        if(Follow!=null)text+="  "+Follow;
         return Summary==null?text:text+"  "+Summary;
     }
 }
@@ -74,7 +80,8 @@ internal sealed class Journal
     internal bool Incomplete {get;private set;}
     internal Func<long> Clock=()=>DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
     internal static EventKind Action(string action)=>action switch{
-        "group" or "route-on" or "route-off" or "route-auto" or "route-process"=>EventKind.专线设置,"route-test"=>EventKind.专线测试,"route-pick"=>EventKind.专线切换,
+        "group"=>EventKind.策略组设置,
+        "route-on" or "route-off" or "route-auto" or "route-process"=>EventKind.专线设置,"route-test"=>EventKind.专线测试,"route-pick"=>EventKind.专线切换,
         "refresh"=>EventKind.手动刷新,"watch"=>EventKind.监视设置,"policy"=>EventKind.偏好设置,
         "pause"=>EventKind.暂停或恢复,"proxy"=>EventKind.系统代理,"tun"=>EventKind.TUN,"mode"=>EventKind.模式,
         "budget"=>EventKind.测速额度,"guard"=>EventKind.防误触,"revert"=>EventKind.恢复设置,
@@ -99,7 +106,7 @@ internal sealed class Journal
         }
     }
     internal void Add(EventKind kind,Exception? error=null,EventKind stage=default,int http=0,
-        long elapsed=0,HealthSummary? summary=null){
+        long elapsed=0,HealthSummary? summary=null,FollowInfo? follow=null){
         lock(gate){
             if(!enabled)return;
             try{
@@ -114,7 +121,7 @@ internal sealed class Journal
                 if(error is Notice n)http=n.Status;
                 if(error is HttpRequestException h&&h.StatusCode.HasValue)http=(int)h.StatusCode;
                 var entry=new JournalEntry(now,kind,stage,fault,error?.HResult??0,http is >=100 and <=599?http:0,
-                    (int)Math.Clamp(elapsed,0,int.MaxValue),summary);
+                    (int)Math.Clamp(elapsed,0,int.MaxValue),summary,follow);
                 if(now>=nextTrim)Trim(now);
                 if(last.TryGetValue(kind,out var prior)&&now>=prior.At&&
                     now-prior.At<(error==null?300000:60000)&&

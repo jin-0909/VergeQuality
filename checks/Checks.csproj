@@ -8,7 +8,7 @@
   <ItemGroup>
     <Compile Include="../v4/Journal.cs" />
     <Compile Include="../v4/Hotspot.cs;../v4/WindowsHotspot.cs;../v4/Peers.cs" />
-    <Compile Include="../v4/ServiceRoute.cs;../v4/Routing.cs;../v4/RouteMap.cs" />
+    <Compile Include="../v4/ServiceRoute.cs;../v4/Routing.cs;../v4/RouteMap.cs;../v4/Follow.cs" />
     <Compile Include="../v4/Data.cs;../v4/Engine.cs;../v4/Score.cs;../v4/Network.cs;../v4/VergeTray.cs"/>
     <Compile Include="../v4/Protection.cs;../v4/Selection.cs;../v4/Chat.cs;../v4/Subscriptions.cs"/>
     <Content Include="../v4/regions.json" CopyToOutputDirectory="PreserveNewest" />

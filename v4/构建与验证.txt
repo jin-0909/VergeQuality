@@ -1,4 +1,4 @@
-Verge 优选 4.4.1 · 构建与验证
+Verge 优选 4.4.2 · 构建与验证
 
 本机工具链
 开发工具装在当前用户目录，不修改现有系统 Python、Qt、.NET 6 或 .NET 8 环境。
@@ -11,9 +11,10 @@ Verge 优选 4.4.1 · 构建与验证
   .\v4\dev.ps1 build -c Release
   .\v4\preview.ps1
   .\v4\build.ps1
-输出：v4\out\VergeQuality-4.4.1-Setup.exe。图标已随源码提供，日常构建无需 Python 或 Node.js。icon.py 用于生成程序图标。checks/artwork.cjs 可选，用于从 THIRD_PARTY_NOTICES.md 所列 npm 版本及 @resvg/resvg-js@2.6.2 重新导出离线界面图标。
+输出：v4\out\VergeQuality-4.4.2-Setup.exe。图标已随源码提供，日常构建无需 Python 或 Node.js。icon.py 用于生成程序图标。checks/artwork.cjs 可选，用于从 THIRD_PARTY_NOTICES.md 所列 npm 版本及 @resvg/resvg-js@2.6.2 重新导出离线界面图标。
 
 验证情况
+· 4.4.2：checks/FollowTests.cs 使用独立 Mihomo、模拟订阅和 574 条合成域名规则，覆盖首项与非首项、配置热重载、替换内核、手动改选、关闭防误触、过期确认、跟随恢复、保留当前线路和日志脱敏。通过 --isolated 运行。未在正式 Clash 上触发订阅更新、重启或改选。
 · 4.4.1：--isolated 使用模拟设备验证来源、地址转换、重复与复用、目标不可用；用隔离内核及回环服务测试设备规则、平台优先和 PASS 撤销。--hotspot-check --devices 会只读检查已开启的热点设备和活动连接，仅输出计数及状态。未用真实手机核验独立出口。
 · 4.4：--isolated 用模拟接口验证热点状态、重复开启、手动更改、共享冲突、TUN 更换、超时与撤回。单独运行 .\v4\dev.ps1 run --project ..\checks\Checks.csproj -c Release -- --hotspot-check 只读核对本机 TUN 网卡、Windows 网络配置文件、热点能力、共享来源和设备数。测试不会启动实际无线热点，未验证手机接入与公网出口。
 · 4.3.1：--isolated 增加 Gemini 三个域名、前置关键词和保护条件、分组跟随与撤回、OpenCode 使用中保护。pwsh -File .\checks\maintenance.ps1 会临时编译独立安装标识的测试包，用模拟程序和临时注册表项验证更新、修改、启动项迁移和卸载。不会启动正式助手。

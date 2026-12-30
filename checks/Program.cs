@@ -114,6 +114,7 @@ try{
     await Upgrade(api,e,doc,root,orig);
     await Feeds(e,api,root);
     await CheckRoutes(e,api,root,doc);
+    await FollowTests.Run(e,api,root,doc);
     Populate(3);await Test();
     var full=await Test("region",All);
     var plan=full.Plan!;

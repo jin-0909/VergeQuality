@@ -52,8 +52,9 @@ internal sealed partial class Engine
 {
     public readonly Protection Guard=new();
     public async Task<bool> Changed(View v){
-        if(Pipe==null||!v.Ready||!Settings.Guard||Guard.Observed is not {} prior)return false;
-        return await ControlState.Current(Pipe,v.Main)!=prior;
+        if(Pipe is not {} api||!v.Ready)return false;
+        if(v.Map is {Saved.Count:>0} map&&map.Changed(await api.Groups()))return true;
+        return Settings.Guard&&Guard.Observed is {} prior&&await ControlState.Current(api,v.Main)!=prior;
     }
     async Task ResolveChange(Api api,View v,JsonObject groups,bool restore,string warning){
         var current=ControlState.Read(v,groups);

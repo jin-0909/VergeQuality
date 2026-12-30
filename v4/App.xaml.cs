@@ -20,7 +20,7 @@ public partial class App : Application {
     DispatcherTimer timer=new(){Interval=TimeSpan.FromMilliseconds(500)};
     long nextSync,nextWatch,nextSample;
     bool sampling,watching;
-    string alerted="";
+    string alerted="",followAlert="";
     public App(){
         InitializeComponent();
         UnhandledException+=(_,e)=>{
@@ -56,7 +56,7 @@ public partial class App : Application {
         if(t>nextWatch&&!Busy){
             nextWatch=t+8000;
             if(State.Online!=Engine.ClashUp()||State.Old!=Engine.OldUp())nextSync=0;
-            else if(t<nextSync&&State.Ready&&Options.Guard&&!watching)Watch();
+            else if(t<nextSync&&State.Ready&&(Options.Guard||State.Map?.Saved.Count>0)&&!watching)Watch();
         }
         if(t>=nextSync&&!Busy)Run();
         if(t>=nextSample)Sample();
@@ -75,6 +75,7 @@ public partial class App : Application {
         if(id==1)Open(0);if(id==2)Open(5);if(id==3)Quit();
         if(id==4)Open(4);
         if(id==5)Open(0);
+        if(id==6)ManageRoutes();
     }
     internal void Open(int page){panel?.HidePanel();main.Open(page);}
     internal void Picker(){panel?.HidePanel();main.Picker();}
@@ -147,10 +148,17 @@ public partial class App : Application {
             if((action is "tun" or "proxy")&&!Quitting)State=await Task.Run(()=>Engine.Refresh());
         }
         finally{
-            Busy=false;nextSync=peerSync?0:Environment.TickCount64+(State.Pending&&State.Warning==""?3000:State.Ready?60000:15000);
+            Busy=false;nextSync=peerSync?0:Environment.TickCount64+(State.RecheckFollow?1000:State.Pending&&State.Warning==""?3000:State.Ready?60000:15000);
             peerSync=false;
             if(State.Warning!=""&&State.Warning!=alerted&&!Quitting)Tray.Warn();
+            else if(!Quitting&&!State.RecheckFollow&&State.Ready&&State.Mode=="rule"&&State.Map is {} map&&map.Interrupted.Length>0){
+                var issue=Hash(JsonSerializer.Serialize(new{map.Profile,Groups=map.Interrupted}));
+                if(followAlert!=issue)Tray.FollowWarning(map.Interrupted.Length);
+                followAlert=issue;
+                Reminders();
+            }
             else if(State.Warning=="")Reminders();
+            if(State.Ready&&State.Map?.Interrupted.Length==0)followAlert="";
             alerted=State.Warning;
             if(!Quitting)Paint();
         }
@@ -257,6 +265,13 @@ public partial class App : Application {
                 if(index==6||index==7)await Capture(main.Surface,index==6?"platforms":"processes");
             }
             await Capture(main.Surface,"settings");
+            var normal=State.Map;
+            sampleGroups["手动线路"]!["all"]=ArrayOf(["[示例订阅] 美国高速 01",Menu]);
+            var example=sampleRules.DeepClone().AsArray();
+            for(int i=0;i<574;i++)example.Insert(0,new JsonObject{["type"]="Domain",["payload"]=$"sample{i}.example",["proxy"]="手动线路"});
+            State.Map=new(State.Main,plan.Active,sampleGroups,new JsonObject{["rules"]=example},new(){{"Apple","手动线路"},{"手动线路","示例原选择"}});
+            main.OpenRoutes();await Task.Delay(350);await Capture(main.Surface,"follow");
+            State.Map=normal;Open(5);
             Options.DeviceRouting=true;
             Options.Devices["feed01"]=new("示例手机","region",Prefix+"美国");
             Options.Devices["feed02"]=new("示例平板","direct");

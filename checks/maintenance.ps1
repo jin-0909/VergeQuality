@@ -41,11 +41,11 @@ if($LASTEXITCODE){throw "ISCC failed: $tmp"}
 $setup="$tmp\v4\out\fixture.exe"
 Start-Test $setup "/DIR=`"$first`" /TASKS=desktopicon"
 Assert-Test ((Get-ItemProperty $key).InstallLocation.TrimEnd('\') -eq $first -and (Test-Path "$tmp\desktop\*.lnk")) 'new directory, desktop link'
-Set-ItemProperty $key DisplayVersion '4.4.0'
+Set-ItemProperty $key DisplayVersion '4.4.1'
 New-Item $run | Out-Null
 Set-ItemProperty $run VergeQuality4 "`"$first\VergeQuality4.exe`" --follow"
 Start-Test $setup ''
-Assert-Test ((Get-Content $log -Raw).Trim() -eq '--stop' -and (Test-Path "$tmp\desktop\*.lnk") -and (Get-ItemProperty $key).DisplayVersion -eq '4.4.1') 'in-place update'
+Assert-Test ((Get-Content $log -Raw).Trim() -eq '--stop' -and (Test-Path "$tmp\desktop\*.lnk") -and (Get-ItemProperty $key).DisplayVersion -eq '4.4.2') 'in-place update'
 Set-Content "$first\personal.txt" "keep me"
 Start-Test $setup "/DIR=`"$last`" /TASKS=`"!desktopicon`""
 Assert-Test ((Get-ItemProperty $key).InstallLocation.TrimEnd('\') -eq $last -and (Test-Path "$last\fixture\keep.txt") -and !(Test-Path "$tmp\desktop\*.lnk")) 'move, remove shortcut'

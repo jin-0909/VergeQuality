@@ -130,6 +130,8 @@ internal sealed partial class Quick : Window
             SubTitle.Text="应用自定义";
             Body.Children.Add(Line(Btn("平台优选",app.Platforms,true),Btn("分流管理",app.ManageRoutes)));
             var map=app.State.Mode=="rule"?app.State.Map:null;
+            if(map!=null&&map.Interrupted.Length>0)
+                Body.Children.Add(Entry($"跟随中断 · {map.Interrupted.Length} 组","查看并处理",app.ManageRoutes,"\uE7BA"));
             if(map!=null)Body.Children.Add(Txt("主策略 "+map.Main+" · "+(app.State.Region!=""?CountryName(app.State.Region):app.State.Node),13,true,false,true));
             foreach(var platform in Platform.Catalog.Where(p=>app.Options.Platforms.Contains(p.Name)||p.Name is "ChatGPT" or "GitHub" or "YouTube")){
                 var state=app.State.Services.GetValueOrDefault(platform.Name);

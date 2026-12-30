@@ -33,6 +33,18 @@ internal sealed partial class Dashboard
     }
     void ManageRoutes(View v){
         if(v.Mode!="rule"||v.Map is not {} map){Card(Note("规则模式下连接内核后可查看分流。"));return;}
+        var interrupted=map.Interrupted.ToHashSet();
+        foreach(string name in interrupted){
+            var path=map.Trace(name);
+            var details=map.Now.ContainsKey(name)?"当前："+string.Join(" → ",path.Chain.Skip(1)):"当前组不可用";
+            var retry=Btn("恢复跟随",()=>ChangeGroup(map,name,true),true);
+            var keep=Btn("保留当前选择",()=>ChangeGroup(map,name,false));
+            keep.IsEnabled=v.Ready&&!app.Busy&&!v.Pending&&RouteMap.Eligible(name,map.Main);
+            retry.IsEnabled=keep.IsEnabled&&map.Restorable(name);
+            if(!map.Restorable(name))details+=" · 已保护，无法自动接管";
+            Card(Illustrated(Glyph("\uE7BA"),Txt(map.Interruption(name),15,true,false,true)),
+                Note(details),Line(retry,keep));
+        }
         var input=new TextBox{PlaceholderText="输入完整域名，如 gemini.google.com",Text=draft,MaxLength=253};
         input.TextChanged+=(_,_)=>draft=input.Text;
         var error=Note("");error.Visibility=Visibility.Collapsed;
@@ -57,6 +69,7 @@ internal sealed partial class Dashboard
         foreach(var issue in map.Conflicts)Card(Txt("⚠ "+issue.Key+" 规则冲突",14,true),Note(issue.Value));
         var list=Stack();list.Spacing=14;
         foreach(var name in map.Groups){
+            if(interrupted.Contains(name))continue;
             var path=map.Trace(name);
             bool saved=map.Saved.ContainsKey(name);
             var label=name==map.Main?"主策略":saved&&map.Now.GetValueOrDefault(name)!=Menu?"跟随已中断":map.Follows(name)?"跟随优选":
@@ -78,10 +91,13 @@ internal sealed partial class Dashboard
     async void ChangeGroup(RouteMap map,string name,bool enable){
         try{
             var edit=map.Change(name,enable);
-            string hint=enable?$"{name} 将跟随「{Menu}」。\n原选择：{edit.Previous}":
+            bool keep=!enable&&edit.Current!=Menu;
+            string hint=edit.Retry?$"{name} 将从「{edit.Current}」恢复到「{Menu}」。\n以后取消跟随时仍可恢复原选择：{edit.Previous}。":
+                keep?$"{name} 将停止跟随并保留当前选择，不再自动恢复。":
+                enable?$"{name} 将跟随「{Menu}」。\n原选择：{edit.Previous}":
                 $"{name} 将取消跟随。原选择：{edit.Previous}。\n若已在 Clash 手动改选，将保留当前选择。";
             if(edit.Affected.Length>0)hint+="\n关联组："+string.Join("、",edit.Affected);
-            if(await Confirm(enable?"跟随优选":"取消跟随",hint+"\n重载可能短暂影响连接。"))
+            if(await Confirm(edit.Retry?"恢复跟随":keep?"保留当前选择":enable?"跟随优选":"取消跟随",hint+"\n操作可能短暂影响连接。"))
                 app.Run("group",JsonSerializer.Serialize(edit));
         }catch(Exception ex){Bottom.Text=Engine.Message(ex);}
     }

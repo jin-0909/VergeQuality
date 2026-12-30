@@ -81,6 +81,9 @@ internal sealed partial class Dashboard:Window
                 Note(v.Pin+" · 本组暂停下载测速和自动切换，健康检查仍会继续。"));
         }
         if(index==0){
+            if(v.Mode=="rule"&&v.Map is {} groups&&groups.Interrupted.Length>0)
+                Card(Row(Txt(groups.Interruption(groups.Interrupted[0])+(groups.Interrupted.Length>1?$" 等 {groups.Interrupted.Length} 组":""),14,true,false,true),
+                    Btn("处理跟随中断",OpenRoutes,true)));
             if(!v.Ready||v.Region=="")Card(Row(Note(v.Status),Btn("查看设置",()=>Open(5))));
             var desc=CountryName(v.Region);
             Card(Row(Stack(Illustrated(Flag(v.Region),Txt(desc==""?ModeName(v.Mode):desc+"   ·   "+ModeName(v.Mode),19,true)),
@@ -134,7 +137,7 @@ internal sealed partial class Dashboard:Window
             var files=Btn("查看备份",()=>{if(Directory.Exists(Home))Process.Start(new ProcessStartInfo(Home){UseShellExecute=true});});
             files.IsEnabled=Directory.Exists(Home);
             var project=new Uri("https://github.com/jin-0909/VergeQuality");
-            Card(Row(Stack(H("Verge 优选   4.4.1"),
+            Card(Row(Stack(H("Verge 优选   4.4.2"),
                 new HyperlinkButton{Content=project.AbsoluteUri,NavigateUri=project,Padding=new Thickness(0)}),
                 new HyperlinkButton{Content="☆  欢迎点个 Star",NavigateUri=project}));
             Card(Row(H("Clash Verge Rev"),Note("Mihomo  "+v.Version)),Txt(v.Status,14,false,false,true),Line(manage,pause),Line(restore,files),
